@@ -30,6 +30,15 @@ test("the list stays on one line per SSE data field", () => {
   assert.ok(!renderList([agent({ detail: "line one\nline two" })], 0).includes("\n"));
 });
 
+test("a manager gets its own section on top, a gold row, and its team line", () => {
+  const boss = agent({ id: "boss", title: "Manager", manager: true, tier: "urgent", team: { urgent: 2, review: 1, quiet: 4 } });
+  const html = renderList([boss, agent({ id: "w", tier: "urgent" })], 0);
+  assert.ok(html.indexOf(">MANAGER<") < html.indexOf(">NEEDS YOU<"), "MANAGER heads the list, and the urgent desk below still gets its own heading");
+  assert.ok(html.includes(`<tr class="row manager" data-id="boss">`));
+  assert.ok(html.includes("↳ team: 2 need you · 1 to review · 4 fine"));
+  assert.ok(html.includes(`<span class="src">mgr</span>`));
+});
+
 test("ended agents leave the list but helpers show under their parent", () => {
   const html = renderList([agent({ id: "gone", state: "ended" }), agent({ helpers: [{ id: "h", label: "Explore" }] })], 0);
   assert.ok(!html.includes("/api/jump/gone"));

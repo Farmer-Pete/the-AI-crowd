@@ -104,6 +104,13 @@ function lookFor(id: string): Look {
   return look;
 }
 
+// A manager keeps their own face and hair but always wears the navy blazer with a gold tie.
+const GOLD = "#d4a937";
+function lookOf(a: { id: string; manager?: boolean }): Look {
+  const look = lookFor(a.id);
+  return a.manager ? { ...look, outfit: "blazer", shirt: "#23324a", accent: GOLD } : look;
+}
+
 type Ctx = CanvasRenderingContext2D;
 
 // px(ctx, x, y, w, h, color): one logical pixel block
@@ -215,6 +222,8 @@ function bubble(c: Ctx, x: number, y: number, chars: Glyph[], col: string) {
 // ============================================================================
 
 const CELL_W = 56, CELL_H = 56, WALL_H = 30, PAD = 6;
+// Extra room under the managers' row for the corner office's glass wall.
+const CORNER_GAP = 8;
 // Below this width (the cmux Dock), the office drops its wall and shows only desks. Matches the CSS breakpoint.
 const NARROW_PX = 520;
 
@@ -222,14 +231,50 @@ const NARROW_PX = 520;
 type Slot = { a: ViewAgent; x: number; y: number };
 
 // Desks flow left to right, as many per row as fit, and the rows sit centred in the room.
+// Managers get the first rows to themselves, the corner office, centred on however many there are.
+// Everyone else starts below its glass wall. `list` has the managers first (see seated).
 function deskSlots(list: ViewAgent[], cols: number, w: number, top: number): Slot[] {
-  const left = Math.max(PAD, Math.floor((w - cols * CELL_W) / 2));
-  return list.map((a, i) => ({ a, x: left + (i % cols) * CELL_W, y: top + 6 + Math.floor(i / cols) * CELL_H }));
+  const bosses = list.filter((a) => a.manager);
+  const bossRows = Math.ceil(bosses.length / cols);
+  const place = (group: ViewAgent[], y0: number, across: number) => {
+    const left = Math.max(PAD, Math.floor((w - across * CELL_W) / 2));
+    return group.map((a, i) => ({ a, x: left + (i % cols) * CELL_W, y: y0 + Math.floor(i / cols) * CELL_H }));
+  };
+  const restTop = top + 6 + (bossRows ? bossRows * CELL_H + CORNER_GAP : 0);
+  return [...place(bosses, top + 6, Math.min(cols, bosses.length)), ...place(list.filter((a) => !a.manager), restTop, cols)];
+}
+
+// The corner office behind the managers' desks: a gold-edged rug, and a glass wall under the row.
+function drawCornerOffice(c: Ctx, bosses: Slot[], w: number) {
+  const first = bosses[0];
+  if (!first) return;
+  const left = Math.min(...bosses.map((s) => s.x)) - 2, right = Math.max(...bosses.map((s) => s.x)) + CELL_W;
+  const top = Math.min(...bosses.map((s) => s.y)) - 10, bottom = Math.max(...bosses.map((s) => s.y)) + 46;
+  px(c, left, top, right - left, bottom - top, GOLD);
+  px(c, left + 1, top + 1, right - left - 2, bottom - top - 2, "#4a1f2a");
+  for (let y = top + 3; y < bottom - 3; y += 6) for (let x = left + 3 + ((y - top) % 12 ? 3 : 0); x < right - 4; x += 6) px(c, x, y, 1, 1, "#6a2e3c");
+  // the glass wall: a frame line, pale glass, and a mullion every 24 pixels
+  const gy = bottom + 2;
+  px(c, 0, gy, w, 1, "#c9d6db"); px(c, 0, gy + 1, w, 3, "rgba(159,211,230,.28)"); px(c, 0, gy + 4, w, 1, "#8fa3ab");
+  for (let x = 4; x < w; x += 24) px(c, x, gy, 1, 5, "#c9d6db");
+}
+
+// A manager's monitor is a wallboard: one dot per other session, colored by what it needs.
+// It holds 12 dots, most urgent first; urgent ones blink.
+const TIER_RANK: Record<Tier, number> = { urgent: 0, review: 1, quiet: 2 };
+function wallboard(c: Ctx, mx: number, my: number, t: number) {
+  const team = agents.filter((a) => !a.manager && a.state !== "ended").toSorted((x, y) => TIER_RANK[x.tier] - TIER_RANK[y.tier]).slice(0, 12);
+  team.forEach((a, i) => {
+    const on = a.tier !== "urgent" || Math.floor(t * 2) % 2 === 0;
+    const col = a.tier === "urgent" ? "#ff4d3d" : a.tier === "review" ? "#f2b233" : "#4fbf5c";
+    if (on) px(c, mx + 3 + (i % 4) * 3, my + 3 + Math.floor(i / 4) * 3, 2, 2, col);
+  });
 }
 
 // Desk order is stable: first seen, first seated. An agent with a seat number (the demo's)
 // takes its place in seat order instead, so the demo office looks the same every time.
 // byRecent (the cmux Dock): your latest interaction sits at the top; ties keep the stable order.
+// Either way, managers come first: they're pinned to the corner office.
 const seatOrder: string[] = [];
 function seated(list: ViewAgent[], byRecent = false): ViewAgent[] {
   const byAgentId = new Map(list.map((a) => [a.id, a]));
@@ -241,7 +286,8 @@ function seated(list: ViewAgent[], byRecent = false): ViewAgent[] {
   }
   for (let i = seatOrder.length - 1; i >= 0; i--) if (!byAgentId.has(seatOrder[i] ?? "")) seatOrder.splice(i, 1);
   const stable = seatOrder.flatMap((id) => byAgentId.get(id) ?? []);
-  return byRecent ? stable.toSorted((a, b) => (b.touchedAt ?? 0) - (a.touchedAt ?? 0)) : stable;
+  const ordered = byRecent ? stable.toSorted((a, b) => (b.touchedAt ?? 0) - (a.touchedAt ?? 0)) : stable;
+  return ordered.toSorted((a, b) => Number(Boolean(b.manager)) - Number(Boolean(a.manager)));
 }
 
 // The wall props' places in logical pixels. chatter and clock are null when they don't fit.
@@ -325,20 +371,25 @@ function drawDesk(c: Ctx, s: Slot, t: number, rowWidth = 0, glyphs = true) {
     c.fillStyle = "rgba(125,255,138,.10)"; c.fillRect(x + 1, y - 8, CELL_W - 4, 54);
     c.strokeStyle = "#7dff8a"; c.lineWidth = 1; c.strokeRect(x - 0.5, y - 9.5, CELL_W - 1, 57);
   }
-  // attention: an outline around the desk, or in one column a divider under it
+  // attention: an outline around the desk, or in one column a divider under it.
+  // A manager's is gold unless it needs you, when it rings red like any other desk.
+  const boss = Boolean(a.manager);
   if (rowWidth) {
-    const color = tier === "urgent" ? `rgba(255,77,61,${pulse + 0.3})` : tier === "review" ? "rgba(242,178,51,.8)" : "rgba(120,120,110,.35)";
-    px(c, 0, y + 45, rowWidth, tier === "quiet" ? 0.7 : 1.5, color);
+    const color = tier === "urgent" ? `rgba(255,77,61,${pulse + 0.3})` : boss ? GOLD : tier === "review" ? "rgba(242,178,51,.8)" : "rgba(120,120,110,.35)";
+    px(c, 0, y + 45, rowWidth, tier === "quiet" && !boss ? 0.7 : 1.5, color);
   } else {
     if (tier === "urgent") { c.strokeStyle = `rgba(255,77,61,${pulse + 0.2})`; c.lineWidth = 1.5; c.strokeRect(x + 1, y - 8, CELL_W - 4, 54); }
-    if (tier === "review") { c.strokeStyle = "rgba(242,178,51,.55)"; c.lineWidth = 1; c.strokeRect(x + 1, y - 8, CELL_W - 4, 54); }
+    else if (boss) { c.strokeStyle = GOLD; c.lineWidth = 1; c.strokeRect(x + 1, y - 8, CELL_W - 4, 54); }
+    if (tier === "review" && !boss) { c.strokeStyle = "rgba(242,178,51,.55)"; c.lineWidth = 1; c.strokeRect(x + 1, y - 8, CELL_W - 4, 54); }
   }
-  // chair
-  px(c, x + 12, y + 4, 16, 18, "#2a2d35");
-  if (a.state !== "ended" && a.state !== "idle") drawPerson(c, x + 12, y + 2, lookFor(a.id), a.state === "waiting" ? "permission" : a.state, t);
-  // desk
-  px(c, x + 2, y + 22, 48, 5, "#8a5a33"); px(c, x + 2, y + 27, 48, 2, "#6b4426");
-  px(c, x + 4, y + 29, 3, 8, "#5a381f"); px(c, x + 45, y + 29, 3, 8, "#5a381f");
+  // chair: a manager's is a high-backed leather one
+  if (boss) { px(c, x + 11, y, 18, 22, "#3b1d14"); px(c, x + 12, y + 1, 16, 20, "#5a2c1e"); }
+  else px(c, x + 12, y + 4, 16, 18, "#2a2d35");
+  if (a.state !== "ended" && a.state !== "idle") drawPerson(c, x + 12, y + 2, lookOf(a), a.state === "waiting" ? "permission" : a.state, t);
+  // desk: a manager's is walnut with a gold edge and a gold nameplate
+  px(c, x + 2, y + 22, 48, 5, boss ? "#4a2a1c" : "#8a5a33"); px(c, x + 2, y + 27, 48, 2, boss ? "#3a1f14" : "#6b4426");
+  px(c, x + 4, y + 29, 3, 8, boss ? "#2e180f" : "#5a381f"); px(c, x + 45, y + 29, 3, 8, boss ? "#2e180f" : "#5a381f");
+  if (boss) { px(c, x + 2, y + 22, 48, 1, GOLD); px(c, x + 19, y + 24, 14, 4, GOLD); px(c, x + 20, y + 25, 12, 2, "#3a1f14"); px(c, x + 21, y + 25, 10, 1, "#a7832a"); }
   // monitor
   const mx = x + 31, my = y + 8;
   px(c, mx, my, 17, 14, "#cfc6aa"); px(c, mx + 6, my + 14, 5, 2, "#b3aa8e");
@@ -346,7 +397,9 @@ function drawDesk(c: Ctx, s: Slot, t: number, rowWidth = 0, glyphs = true) {
   // A Finished desk with a background shell still running shows gears. Hover to read what runs.
   // They don't say the session waits on it: a dev server and an `eph wait` look the same.
   const shells = a.shells?.length ?? 0;
-  if (shells) { scr("#0d1a10"); gears(c, mx, my, t); }
+  // A manager's screen is the team wallboard, unless it's on fire, asleep, or gone.
+  if (boss && a.state !== "error" && a.state !== "idle" && a.state !== "ended") { scr("#0b0d12"); wallboard(c, mx, my, t); }
+  else if (shells) { scr("#0d1a10"); gears(c, mx, my, t); }
   else switch (a.state) {
     case "working": scr("#0d1a10"); for (let i = 0; i < 4; i++) px(c, mx + 3, my + 3 + i * 2, 3 + ((Math.floor(t * 5) + i * 3) % 9), 1, "#7dff8a"); break;
     case "background":
@@ -423,7 +476,9 @@ function speech(c: Ctx, s: Slot, scale: number, alpha = 1) {
   c.font = '12px "IBM Plex Mono", monospace';
   const maxW = CELL_W * scale - 30;
   const shells = a.shells?.length ? wrap(c, `STILL RUNNING: ${a.shells.map((h) => h.label).join(", ")}`, maxW, 2) : [];
-  const lines = [...wrap(c, `${label ? label.toUpperCase() + ": " : ""}${a.detail}`, maxW, 4), ...shells];
+  // A manager's bubble also says how the rest of the office is doing.
+  const team = a.team ? wrap(c, `TEAM: ${a.team.urgent} need you · ${a.team.review} to review · ${a.team.quiet} fine`, maxW, 2) : [];
+  const lines = [...wrap(c, `${label ? label.toUpperCase() + ": " : ""}${a.detail}`, maxW, 4), ...team, ...shells];
   const w = Math.max(...lines.map((l) => c.measureText(l).width)) + 18;
   const h = lines.length * 15 + 11;
   // The box stays centred on its desk, so it never runs into the next one. The tail points
@@ -431,12 +486,14 @@ function speech(c: Ctx, s: Slot, scale: number, alpha = 1) {
   const x = (s.x + CELL_W / 2) * scale - w / 2;
   const tx = Math.min(Math.max((s.x + 20) * scale, x + 12), x + w - 12);
   const y = Math.max(2, (s.y - 2) * scale - 8 - h); // keeps the top row's bubbles on the canvas
-  c.fillStyle = urgent ? "#fdfbf3" : "#0d1a10";
-  c.strokeStyle = urgent ? "#ff4d3d" : "#7dff8a";
+  // Urgent: paper with a red edge. A manager: gold on dark brown. Anyone else: green on black.
+  const boss = Boolean(a.manager) && !urgent;
+  c.fillStyle = urgent ? "#fdfbf3" : boss ? "#1d1606" : "#0d1a10";
+  c.strokeStyle = urgent ? "#ff4d3d" : boss ? GOLD : "#7dff8a";
   c.lineWidth = 2;
   c.beginPath(); c.roundRect(x, y, w, h, 6); c.fill(); c.stroke();
   c.beginPath(); c.moveTo(tx - 6, y + h - 1); c.lineTo(tx, y + h + 8); c.lineTo(tx + 6, y + h - 1); c.fill();
-  c.fillStyle = urgent ? "#26241d" : "#7dff8a";
+  c.fillStyle = urgent ? "#26241d" : boss ? "#f6dc8a" : "#7dff8a";
   c.textAlign = "left";
   lines.forEach((l, i) => c.fillText(l, x + 9, y + 18 + i * 15));
   c.globalAlpha = 1;
@@ -509,15 +566,16 @@ function mountOffice(host: HTMLElement, scale: number) {
     lw = Math.floor(wpx / scale);
     const cols = Math.max(1, Math.floor((lw - PAD * 2) / CELL_W));
     const list = seated(agents, inDock());
-    const rows = Math.max(2, Math.ceil(list.length / cols));
     const top = wpx < NARROW_PX ? 8 : WALL_H;
-    const lh = top + 8 + rows * CELL_H;
+    targets = deskSlots(list, cols, lw, top);
+    // Tall enough for the lowest desk, and never less than two rows.
+    const lh = Math.max(top + 8 + 2 * CELL_H, Math.max(0, ...targets.map((s) => s.y)) + CELL_H + 2);
     if (canvas.width !== lw * scale || canvas.height !== lh * scale) { canvas.width = lw * scale; canvas.height = lh * scale; }
     c.setTransform(scale, 0, 0, scale, 0, 0);
     c.imageSmoothingEnabled = false;
     wall = top === WALL_H ? wallLayout(c, lw, scale) : null;
     drawRoom(c, lw, lh, wall);
-    targets = deskSlots(list, cols, lw, top);
+    drawCornerOffice(c, targets.filter((s) => s.a.manager), lw);
     slots = glide(targets, (ms - (lastMs ?? ms)) / 1000);
     lastMs = ms;
     const single = cols === 1;
@@ -532,11 +590,11 @@ function mountOffice(host: HTMLElement, scale: number) {
     for (const s of slots) {
       const max = scale < 2 ? 11 : 18;
       const name = single ? fitText(c, s.a.title, lw * scale - 16) : s.a.title.length > max ? s.a.title.slice(0, max - 1) + "…" : s.a.title;
-      const label = s.a.state === "ended" ? "(left)" : name;
+      const label = s.a.state === "ended" ? "(left)" : s.a.manager ? `★ ${name}` : name;
       const lx = single ? (lw * scale) / 2 : (s.x + CELL_W / 2) * scale;
       const ly = (s.y + 43) * scale;
       c.fillStyle = "#000a"; c.fillText(label, lx + 1, ly + 1);
-      c.fillStyle = s.a.tier === "urgent" ? "#ff8a7d" : s.a.tier === "review" ? "#f6cd74" : "#d9d4c4";
+      c.fillStyle = s.a.tier === "urgent" ? "#ff8a7d" : s.a.manager ? "#f2cf63" : s.a.tier === "review" ? "#f6cd74" : "#d9d4c4";
       c.fillText(label, lx, ly);
     }
     c.textAlign = "left";
@@ -581,17 +639,20 @@ function mountOffice(host: HTMLElement, scale: number) {
   };
 }
 
+// A manager's portrait has the blazer and a dark gold backdrop.
 const portraits = new Map<string, string>();
 function portrait(id: string): string {
-  const known = portraits.get(id);
+  const manager = agents.some((a) => a.id === id && a.manager);
+  const key = `${id}|${manager}`;
+  const known = portraits.get(key);
   if (known) return known;
   const cv = document.createElement("canvas");
   cv.width = 24; cv.height = 24;
   const c = context2d(cv);
-  px(c, 0, 0, 24, 24, "#2c3b33");
-  drawPerson(c, 4, 6, lookFor(id), "still", 0);
+  px(c, 0, 0, 24, 24, manager ? "#4a3a12" : "#2c3b33");
+  drawPerson(c, 4, 6, lookOf({ id, manager }), "still", 0);
   const url = cv.toDataURL();
-  portraits.set(id, url);
+  portraits.set(key, url);
   return url;
 }
 
@@ -621,14 +682,14 @@ function update(state: PageState) {
   alertOnChanges();
   syncSettingsForm();
   showHooksBar();
-  showKeysHint(state.shortcuts);
+  showKeysHint(state.shortcuts, agents.some((a) => a.manager));
 }
 
 // The Dock hint: the user's own cmux keys for the right sidebar, then this page's keys.
-// A cmux shortcut the user unbound is left out.
+// A cmux shortcut the user unbound is left out, and M shows only when there's a manager to jump to.
 let lastHint = "";
-function showKeysHint(keys: Shortcuts) {
-  const all: [string | null, string][] = [[keys.toggle, "show/hide"], [keys.focus, "focus"], ["↑↓", "pick"], ["⏎", "jump"]];
+function showKeysHint(keys: Shortcuts, manager: boolean) {
+  const all: [string | null, string][] = [[keys.toggle, "show/hide"], [keys.focus, "focus"], [manager ? "M" : null, "manager"], ["↑↓", "pick"], ["⏎", "jump"]];
   const items = all.filter((item): item is [string, string] => Boolean(item[0]));
   const signature = JSON.stringify(items);
   if (signature === lastHint) return;
@@ -800,6 +861,13 @@ addEventListener("keydown", (e) => {
     select(undefined);
   } else if (e.key === "Escape" && picked) {
     select(undefined);
+  } else if (e.key === "m" || e.key === "M") {
+    // M jumps straight to the manager, the session that knows about all the others.
+    const boss = agents.find((a) => a.manager && a.state !== "ended");
+    if (!boss) return;
+    e.preventDefault();
+    select(undefined);
+    jump(boss.id);
   }
 });
 // A click on a list row jumps to that session and ends any keyboard pick.

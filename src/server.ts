@@ -115,7 +115,8 @@ async function jump(v: View, id: string, fromCmux = false): Promise<string> {
 }
 
 async function fire(v: View, fromCmux = false): Promise<string> {
-  const oldest = v.agents().find((a) => a.tier === "urgent");
+  // By wait time, not view order: a pinned manager sits first without being the oldest fire.
+  const oldest = v.agents().filter((a) => a.tier === "urgent").toSorted((x, y) => x.since - y.since)[0];
   if (!oldest) return "No fires. Carry on.";
   return `Putting out the oldest fire. ${await jump(v, oldest.id, fromCmux)}`;
 }

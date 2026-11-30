@@ -25,11 +25,16 @@ export type Agent = {
   seat?: number;
   // When you last interacted with it: sent it a prompt or jumped to it. The Dock sorts by this.
   touchedAt?: number;
+  // A session that watches the others for you, named "Manager" by you (see store.ts). Pinned to the top.
+  manager?: boolean;
 };
+
+// How the rest of the office is doing, by tier. Managers get it; it leaves out managers and desks that left.
+export type Team = Record<Tier, number>;
 
 // What the page gets: the agent plus what the server worked out about attention.
 // label names the state ("Needs permission"); detailLabel tags the detail line ("Asks").
-export type ViewAgent = Agent & { tier: Tier; label: string; detailLabel: string };
+export type ViewAgent = Agent & { tier: Tier; label: string; detailLabel: string; team?: Team };
 
 export type Settings = {
   urgentSound: boolean;

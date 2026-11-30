@@ -19,6 +19,7 @@
     --review: #f2b233;
     --quiet: #6f9a6a;
     --phosphor: #7dff8a;
+    --gold: #d4a937;
     --pixel: "Press Start 2P", ui-monospace, monospace;
     --mono: "IBM Plex Mono", ui-monospace, monospace;
   }
@@ -73,6 +74,14 @@
   .va tr.row { cursor: pointer; } .va tr.row:hover td { background: var(--panel); }
   .va tr.tier td { font: 9px/1 var(--pixel); padding: 14px 10px 6px; color: var(--muted); border-bottom: none; }
   .va tr.helper td { padding: 2px 10px 6px 56px; color: var(--muted); font-size: 12px; border-bottom: 1px dashed var(--line); }
+  /* Managers: pinned on top in gold, with a gold edge, a gold MGR tag, and their team line in gold.
+     Before the .selected rules, so a picked manager row still turns green. */
+  .va tr.tier.manager td { color: var(--gold); }
+  .va tr.row.manager td { background: #d4a93712; }
+  .va tr.row.manager td:first-child { box-shadow: inset 3px 0 0 var(--gold); }
+  .va tr.row.manager .who div b { color: #f2cf63; }
+  .va tr.row.manager .src { color: var(--gold); border-color: var(--gold); }
+  .va tr.row.manager + tr.helper td { color: #c9b27a; }
   .va tr.row.selected td { background: #7dff8a14; }
   .va tr.row.selected td:first-child { box-shadow: inset 3px 0 0 var(--phosphor); }
   .va .who { display: flex; gap: 10px; align-items: center; }
@@ -103,6 +112,8 @@
     .va tr.row td:nth-child(3) { grid-column: 2; grid-row: 1; align-self: start; }
     .va tr.row td:nth-child(2) { grid-column: 1 / -1; grid-row: 2; padding-left: 46px; font-size: 13px; }
     .va tr.row td:nth-child(4) { grid-column: 2; grid-row: 1; align-self: end; text-align: right; }
+    .va tr.row.manager td, .va tr.row.manager td:first-child { background: none; box-shadow: none; }
+    .va tr.row.manager { background: #d4a93712; box-shadow: inset 3px 0 0 var(--gold); }
     .va tr.row:hover td, .va tr.row.selected td, .va tr.row.selected td:first-child { background: none; box-shadow: none; }
     .va tr.row:hover { background: var(--panel); }
     .va tr.row.selected { background: #7dff8a14; box-shadow: inset 3px 0 0 var(--phosphor); }

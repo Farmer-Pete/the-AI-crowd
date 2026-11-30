@@ -252,6 +252,43 @@ test("a prompt, a jump, or a prompt in the transcript sets the last interaction"
   assert.equal(one()?.touchedAt, prompted + 1000);
 });
 
+test("a session you named Manager is a manager, whether by /rename or a renamed workspace", () => {
+  const { store, one } = setup();
+  for (const name of ["Manager", "team manager", "Managers", "SEG mgr"]) {
+    store.applyRegistry([{ reg: reg("idle", { name, userNamed: true }), tr: { title: "", lastText: "" } }]);
+    assert.equal(one()?.manager, true, name);
+  }
+  store.applyRegistry([{ reg: reg("idle"), tr: { title: "", lastText: "" }, pane: pane("Manager", "zsh") }]);
+  assert.equal(one()?.manager, true, "renamed workspace");
+});
+
+test("an AI title or a word that only contains manager doesn't make a manager", () => {
+  const { store, one } = setup();
+  store.applyRegistry([{ reg: reg("idle", { name: "Fix the session manager" }), tr: { title: "Fix the session manager", lastText: "" } }]);
+  assert.equal(one()?.manager, false, "AI-picked name");
+  store.applyRegistry([{ reg: reg("idle", { name: "Management report", userNamed: true }), tr: { title: "", lastText: "" } }]);
+  assert.equal(one()?.manager, false, "management is not manager");
+  store.applyRegistry([{ reg: reg("idle"), tr: { title: "", lastText: "" }, pane: pane("Manager", "Manager") }]);
+  assert.equal(one()?.manager, false, "a workspace that only mirrors the terminal title");
+});
+
+test("a manager is pinned first and counts the rest of the office by tier", () => {
+  let now = 0;
+  const store = createStore(() => now);
+  const entry = (sessionId: string, status: string, extra: Partial<RegistryEntry> = {}) =>
+    ({ reg: reg(status, { sessionId, statusUpdatedAt: now, ...extra }), tr: { title: "", lastText: "" } });
+  store.applyRegistry([
+    entry("asker", "waiting"),
+    entry("done", "idle"),
+    entry("boss", "busy", { name: "Manager", userNamed: true }),
+    entry("worker", "busy"),
+  ]);
+  const view = store.view();
+  assert.deepEqual(view.map((a) => a.id), ["boss", "asker", "done", "worker"]);
+  assert.deepEqual(view[0]?.team, { urgent: 1, review: 1, quiet: 1 });
+  assert.equal(view[1]?.team, undefined, "only managers get the team count");
+});
+
 test("demo agents can be touched too", () => {
   let now = 0;
   const store = createStore(() => now);

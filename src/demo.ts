@@ -8,10 +8,19 @@ import type { Agent, State } from "./types.ts";
 type Segment = { state: State; secs: number; detail: string; padMin?: number; helpers?: string[]; shells?: string[] };
 // cast picks the character: the session id seeds the look. The seeds give the demo a cast spread
 // evenly across skin tones and archetypes (found by trying seeds against lookFor in web/office.ts).
-type Script = { project: string; title: string; cwd: string; offset: number; cast: number; segments: [Segment, ...Segment[]] };
+type Script = { project: string; title: string; cwd: string; offset: number; cast: number; manager?: boolean; segments: [Segment, ...Segment[]] };
 
-// The first two desks stay quiet (one line each, never changing) so a screenshot shows their faces.
+// The first two desks below the manager stay quiet (one line each, never changing) so a screenshot shows their faces.
 const SCRIPTS: Script[] = [
+  // The manager sits in the corner office whatever its seat, and reports to you on the rest.
+  {
+    project: "Code", title: "Manager", cwd: "~/Code", offset: 4, cast: 50, manager: true,
+    segments: [
+      { state: "working", secs: 20, detail: "Reading the Webhook retry session's screen" },
+      { state: "review", secs: 25, detail: "Sent your approvals to 2 sessions. Inbox triage still waits on you." },
+      { state: "question", secs: 15, detail: "Should the payments session merge its PR?" },
+    ],
+  },
   {
     project: "docs-site", title: "Install guide rewrite", cwd: "~/Code/docs-site", offset: 3, cast: 82,
     segments: [
@@ -150,6 +159,7 @@ export function demoAgents(now: number, only?: Set<string>): Agent[] {
       detail: seg.detail,
       helpers: (seg.helpers ?? []).map((label, i) => ({ id: `${id}-h${i}`, label })),
       shells: (seg.shells ?? []).map((label, i) => ({ id: `${id}-s${i}`, label })),
+      manager: s.manager,
       seat,
     };
   });

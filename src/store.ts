@@ -4,7 +4,7 @@
 
 import { basename } from "node:path";
 import { homedir } from "node:os";
-import type { Agent, State, Tier, ViewAgent } from "./types.ts";
+import type { Agent, State, Team, Tier, ViewAgent } from "./types.ts";
 import { describeTool, firstLine, short, type Rec, type Task, type Transcript } from "./transcript.ts";
 import type { RegistryEntry } from "./registry.ts";
 import type { PaneInfo } from "./cmux.ts";
@@ -56,6 +56,11 @@ const DETAIL_LABEL: Record<State, string> = {
 };
 
 const tilde = (p: string) => p.replace(homedir(), "~");
+
+// A manager is a session you named for the job: "Manager", "Team manager", "Managers", "mgr".
+// Only names you picked count (a /rename or a renamed cmux workspace). An AI title such as
+// "Fix the session manager" describes the work, not the role, so it never makes a manager.
+const MANAGER_NAME = /\b(managers?|mgr)\b/i;
 
 export function createStore(clock: () => number = Date.now) {
   const sessions = new Map<string, Session>();
@@ -135,7 +140,9 @@ export function createStore(clock: () => number = Date.now) {
       s.cwd = tilde(reg.cwd);
       s.project = basename(reg.cwd);
       const renamed = pane && pane.workspaceTitle && pane.workspaceTitle !== pane.surfaceTitle ? pane : undefined;
-      s.title = renamed?.workspaceTitle || (reg.userNamed ? reg.name : "") || tr.title || reg.name || s.project;
+      const userNamed = reg.userNamed ? reg.name : "";
+      s.title = renamed?.workspaceTitle || userNamed || tr.title || reg.name || s.project;
+      s.manager = [renamed?.workspaceTitle, userNamed].some((n) => n && MANAGER_NAME.test(n));
       s.touchedAt = tr.promptAt;
       s.about = renamed?.description || undefined;
       s.target = pane;
@@ -165,7 +172,8 @@ export function createStore(clock: () => number = Date.now) {
     return { ...a, state, tier, label, detailLabel: DETAIL_LABEL[state], touchedAt, shells };
   }
 
-  // Everyone, urgent first, then longest waiting first.
+  // Managers first, pinned, each with a count of how the others are doing.
+  // Then everyone else, urgent first, then longest waiting first.
   function view(demo: Agent[] = []): ViewAgent[] {
     const live: Agent[] = [...sessions.values()].map(({ cwdAbs, hooked, lastHookAt, pane, target, helperTypes, awaiting, ...a }) => {
       const title = a.title || a.project;
@@ -178,7 +186,11 @@ export function createStore(clock: () => number = Date.now) {
     });
     const all = [...demo, ...live];
     for (const marks of [seen, touched]) for (const id of marks.keys()) if (!all.some((a) => a.id === id)) marks.delete(id);
-    return all.map(decorate).toSorted((x, y) => TIER_ORDER[x.tier] - TIER_ORDER[y.tier] || x.since - y.since);
+    const out = all.map(decorate).toSorted((x, y) =>
+      Number(Boolean(y.manager)) - Number(Boolean(x.manager)) || TIER_ORDER[x.tier] - TIER_ORDER[y.tier] || x.since - y.since);
+    const team: Team = { urgent: 0, review: 0, quiet: 0 };
+    for (const a of out) if (!a.manager && a.state !== "ended") team[a.tier]++;
+    return out.map((a) => (a.manager ? { ...a, team } : a));
   }
 
   // Looking at a Finished agent moves it out of Review.
