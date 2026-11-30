@@ -2,12 +2,14 @@
 // Datastar runs data-* attributes and <script> tags it receives, so every string that came
 // from a transcript or a hook goes through esc(), and only safe ids reach an attribute.
 
-import type { Settings, Team, ViewAgent } from "./types.ts";
+import type { Activity, Settings, Team, ViewAgent } from "./types.ts";
 
 const TIER_HEADING = { urgent: "NEEDS YOU", review: "TO REVIEW", quiet: "FINE" };
 
-// "2 need you · 1 to review · 4 fine", the same words as the header chips.
-const teamLine =(t: Team) => `${t.urgent} need you · ${t.review} to review · ${t.quiet} fine`;
+// "2 need you · 3 working · 1 waiting on helpers · 2 idle". Each count gets a square in the color of
+// its dots on the manager's monitor, so the line doubles as the monitor's legend.
+const ACTIVITY_WORDS: [Activity, string][] = [["needs-you", "need you"], ["working", "working"], ["helpers", "waiting on helpers"], ["idle", "idle"]];
+const teamLine = (t: Team) => ACTIVITY_WORDS.map(([k, words]) => `<span class="act ${k}">${t[k]}</span> ${words}`).join(" · ");
 const SAFE_ID = /^[\w.-]{1,100}$/;
 const ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
@@ -31,8 +33,8 @@ const jumpAttr = (id: string) => (SAFE_ID.test(id) ? ` data-id="${id}"` : "");
 function row(a: ViewAgent, now: number): string {
   const detail = `${a.detailLabel ? `<span class="dl ${a.tier}">${a.detailLabel}</span>` : ""}${esc(a.detail)}`;
   const sub = (kind: string, list: { label: string }[]) => list.map((h) => `<tr class="helper"><td colspan="4">↳ ${kind}: ${esc(h.label)}</td></tr>`).join("");
-  const team = a.team ? [{ label: teamLine(a.team) }] : [];
-  const helpers = sub("team", team) + sub("helper", a.helpers) + sub("shell", a.shells ?? []);
+  const team = a.team ? `<tr class="helper"><td colspan="4">↳ team: ${teamLine(a.team)}</td></tr>` : "";
+  const helpers = team + sub("helper", a.helpers) + sub("shell", a.shells ?? []);
   return `<tr class="row${a.manager ? " manager" : ""}"${jumpAttr(a.id)}>` +
     `<td><div class="who"><img class="portrait" data-portrait="${esc(a.id)}" alt=""><div>` +
     `<small class="proj" title="${esc(a.cwd)}">${esc(a.project)}</small><b${a.about ? ` title="${esc(a.about)}"` : ""}>${esc(a.title)}</b> <span class="src">${a.manager ? "mgr" : a.source}</span></div></div></td>` +

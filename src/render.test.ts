@@ -5,7 +5,7 @@ import type { ViewAgent } from "./types.ts";
 
 const agent = (over: Partial<ViewAgent> = {}): ViewAgent => ({
   id: "s1", source: "live", title: "Retry backoff", project: "api", cwd: "~/api", state: "working",
-  since: 0, detail: "Editing src/a.ts", helpers: [], tier: "quiet", label: "Working", detailLabel: "Now", ...over,
+  since: 0, detail: "Editing src/a.ts", helpers: [], tier: "quiet", activity: "working", label: "Working", detailLabel: "Now", ...over,
 });
 
 test("esc neutralises markup, quotes, and control characters", () => {
@@ -31,11 +31,13 @@ test("the list stays on one line per SSE data field", () => {
 });
 
 test("a manager gets its own section on top, a gold row, and its team line", () => {
-  const boss = agent({ id: "boss", title: "Manager", manager: true, tier: "urgent", team: { urgent: 2, review: 1, quiet: 4 } });
+  const boss = agent({ id: "boss", title: "Manager", manager: true, tier: "urgent", team: { "needs-you": 2, working: 3, helpers: 1, idle: 4 } });
   const html = renderList([boss, agent({ id: "w", tier: "urgent" })], 0);
   assert.ok(html.indexOf(">MANAGER<") < html.indexOf(">NEEDS YOU<"), "MANAGER heads the list, and the urgent desk below still gets its own heading");
   assert.ok(html.includes(`<tr class="row manager" data-id="boss">`));
-  assert.ok(html.includes("↳ team: 2 need you · 1 to review · 4 fine"));
+  const words = html.match(/↳ team: (.*?)<\/td>/)?.[1]?.replace(/<[^>]+>/g, "");
+  assert.equal(words, "2 need you · 3 working · 1 waiting on helpers · 4 idle", "by activity, not by review tier");
+  assert.ok(html.includes(`<span class="act needs-you">2</span>`), "each count wears its monitor color");
   assert.ok(html.includes(`<span class="src">mgr</span>`));
 });
 

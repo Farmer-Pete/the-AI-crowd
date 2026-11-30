@@ -3,7 +3,7 @@
 // and hands the _state and _toast signals to window.crowd.patched().
 // The server strips this file's types and serves it as /office.js.
 
-import type { PageState, Settings, Shortcuts, State, Tier, ViewAgent } from "../src/types.ts";
+import type { Activity, PageState, Settings, Shortcuts, State, Team, Tier, ViewAgent } from "../src/types.ts";
 
 // ============================================================================
 // State from the server
@@ -259,16 +259,34 @@ function drawCornerOffice(c: Ctx, bosses: Slot[], w: number) {
   for (let x = 4; x < w; x += 24) px(c, x, gy, 1, 5, "#c9d6db");
 }
 
-// A manager's monitor is a wallboard: one dot per other session, colored by what it needs.
-// It holds 12 dots, most urgent first; urgent ones blink.
-const TIER_RANK: Record<Tier, number> = { urgent: 0, review: 1, quiet: 2 };
+// A manager's monitor is a wallboard: one dot per other session, colored by what it's up to.
+// The manager reads the results, so a Finished desk is just idle there, free for new work.
+// Red blinks: needs you. Green twinkles: working. Amber, the hourglass's sand: waiting on its helpers.
+// Dim blue, the asleep screen's color: idle. Grouped in that order, 12 dots at most; hover for names.
+const ACTIVITIES: [Activity, string][] = [["needs-you", "need you"], ["working", "working"], ["helpers", "waiting on helpers"], ["idle", "idle"]];
+const activityRank = (a: ViewAgent) => ACTIVITIES.findIndex(([k]) => k === a.activity);
+const teamOf = () => agents.filter((a) => !a.manager && a.state !== "ended").toSorted((x, y) => activityRank(x) - activityRank(y));
+function dotColor(a: Activity, t: number, i: number): string {
+  switch (a) {
+    case "needs-you": return Math.floor(t * 2) % 2 ? "#5a1a14" : "#ff4d3d";
+    case "working": return (Math.floor(t * 6) + i * 5) % 7 ? "#4fbf5c" : "#c8ffce";
+    case "helpers": return "#f2b233";
+    case "idle": return "#3c4c78";
+  }
+}
 function wallboard(c: Ctx, mx: number, my: number, t: number) {
-  const team = agents.filter((a) => !a.manager && a.state !== "ended").toSorted((x, y) => TIER_RANK[x.tier] - TIER_RANK[y.tier]).slice(0, 12);
-  team.forEach((a, i) => {
-    const on = a.tier !== "urgent" || Math.floor(t * 2) % 2 === 0;
-    const col = a.tier === "urgent" ? "#ff4d3d" : a.tier === "review" ? "#f2b233" : "#4fbf5c";
-    if (on) px(c, mx + 3 + (i % 4) * 3, my + 3 + Math.floor(i / 4) * 3, 2, 2, col);
+  teamOf().slice(0, 12).forEach((a, i) => px(c, mx + 3 + (i % 4) * 3, my + 3 + Math.floor(i / 4) * 3, 2, 2, dotColor(a.activity, t, i)));
+}
+// "2 need you · 3 working · 1 waiting on helpers · 2 idle", the same words as the list's team line.
+const teamLine = (t: Team) => ACTIVITIES.map(([k, words]) => `${t[k]} ${words}`).join(" · ");
+// The hover text on a manager's monitor: who is in each group.
+function teamNames(): string {
+  const team = teamOf();
+  const groups = ACTIVITIES.flatMap(([k, words]) => {
+    const names = team.filter((a) => a.activity === k).map((a) => a.title);
+    return names.length ? [`${words.toUpperCase()}: ${names.join(", ")}`] : [];
   });
+  return groups.join("\n") || "Nobody else is in.";
 }
 
 // Desk order is stable: first seen, first seated. An agent with a seat number (the demo's)
@@ -477,7 +495,7 @@ function speech(c: Ctx, s: Slot, scale: number, alpha = 1) {
   const maxW = CELL_W * scale - 30;
   const shells = a.shells?.length ? wrap(c, `STILL RUNNING: ${a.shells.map((h) => h.label).join(", ")}`, maxW, 2) : [];
   // A manager's bubble also says how the rest of the office is doing.
-  const team = a.team ? wrap(c, `TEAM: ${a.team.urgent} need you · ${a.team.review} to review · ${a.team.quiet} fine`, maxW, 2) : [];
+  const team = a.team ? wrap(c, `TEAM: ${teamLine(a.team)}`, maxW, 3) : [];
   const lines = [...wrap(c, `${label ? label.toUpperCase() + ": " : ""}${a.detail}`, maxW, 4), ...team, ...shells];
   const w = Math.max(...lines.map((l) => c.measureText(l).width)) + 18;
   const h = lines.length * 15 + 11;
@@ -505,8 +523,13 @@ const onChatter = (wall: Wall | null, lx: number, ly: number) => !!wall?.chatter
 const onExtinguisher = (wall: Wall | null, lx: number, ly: number, w: number) => !!wall && lx >= w - 21 && lx < w - 10 && ly >= 3 && ly < 25;
 
 const badgeHit = (s: Slot, lx: number, ly: number) => s.a.helpers.length > 0 && lx >= s.x + 36 && lx < s.x + 52 && ly >= s.y - 9 && ly < s.y;
-// The monitor's screen, where the gears turn.
-const shellHit = (s: Slot, lx: number, ly: number) => !!s.a.shells?.length && lx >= s.x + 33 && lx < s.x + 46 && ly >= s.y + 10 && ly < s.y + 19;
+// The monitor's screen, where the gears turn and a manager's wallboard shows.
+const screenHit = (s: Slot, lx: number, ly: number) => lx >= s.x + 33 && lx < s.x + 46 && ly >= s.y + 10 && ly < s.y + 19;
+// What hovering a screen says: who is in each group on a manager's wallboard, or the shells behind the gears.
+function screenTitle(a: ViewAgent | undefined): string {
+  if (a?.manager) return teamNames();
+  return a?.shells?.length ? `Still running: ${a.shells.map((h) => h.label).join(", ")}` : "";
+}
 const deskHit = (s: Slot, lx: number, ly: number) => lx >= s.x && lx < s.x + CELL_W && ly >= s.y - 10 && ly < s.y + CELL_H - 10;
 
 // Mounts a canvas office into `host`. scale = screen pixels per logical pixel.
@@ -535,12 +558,12 @@ function mountOffice(host: HTMLElement, scale: number) {
     const r = canvas.getBoundingClientRect();
     const lx = (e.clientX - r.left) / scale, ly = (e.clientY - r.top) / scale;
     const hit = slots.find((s) => badgeHit(s, lx, ly));
-    const shellsAt = slots.find((s) => shellHit(s, lx, ly))?.a.shells;
+    const screen = screenTitle(slots.find((s) => screenHit(s, lx, ly))?.a);
     hoverId = slots.find((s) => deskHit(s, lx, ly))?.a.id;
     canvas.title = onSwitch(wall, lx, ly) ? (settings.muted ? "Turn sound back on" : "Mute all sounds")
       : onChatter(wall, lx, ly) ? (settings.popBubbles ? "Turn off chatter: only urgent asks pop up" : "Turn chatter back on")
       : onExtinguisher(wall, lx, ly, lw) ? "Put out the oldest fire"
-      : shellsAt ? `Still running: ${shellsAt.map((h) => h.label).join(", ")}`
+      : screen ? screen
       : hit ? `Helpers: ${hit.a.helpers.map((h) => h.label).join(", ")}` : "";
   });
   canvas.addEventListener("mouseleave", () => { hoverId = undefined; });

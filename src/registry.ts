@@ -17,6 +17,7 @@ export type RegistryEntry = {
   status: string;
   statusUpdatedAt: number;
   startedAt?: number; // when this process started
+  socket?: string; // the socket other sessions send messages to
 };
 
 function alive(pid: number): boolean {
@@ -42,6 +43,7 @@ export async function readRegistry(): Promise<RegistryEntry[]> {
         status: String(s.status ?? ""),
         statusUpdatedAt: Number(s.statusUpdatedAt ?? s.updatedAt ?? Date.now()),
         startedAt: typeof s.startedAt === "number" ? s.startedAt : undefined,
+        socket: typeof s.messagingSocketPath === "string" ? s.messagingSocketPath : undefined,
       });
     } catch { /* file mid-write */ }
   }

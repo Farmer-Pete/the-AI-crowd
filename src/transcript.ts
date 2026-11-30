@@ -19,24 +19,34 @@ type ToolUse = { id: string; name: string; input: Rec; pending: boolean };
 export type Task = { id: string; label: string; at: number };
 // promptAt: when you last typed a prompt (a "user" record with origin.kind "human").
 // shells: background shells still running, labeled with the description Claude gave the command.
-export type Transcript = { title: string; tool?: ToolUse; lastText: string; promptAt?: number; tasks?: Task[]; shells?: Task[] };
+// model: the model of the latest reply. branch: the git branch of the latest record.
+export type Transcript = {
+  title: string; tool?: ToolUse; lastText: string; promptAt?: number; tasks?: Task[]; shells?: Task[]; model?: string; branch?: string;
+};
 
 const cache = new Map<string, Transcript & { mtimeMs: number }>();
 
 export const transcriptPath = (cwd: string, sessionId: string) =>
   join(PROJECTS_DIR, cwd.replace(/[^a-zA-Z0-9]/g, "-"), `${sessionId}.jsonl`);
 
+async function readTail(path: string, size: number): Promise<string> {
+  const fh = await open(path, "r");
+  try {
+    const len = Math.min(size, TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    await fh.read(buf, 0, len, size - len);
+    return buf.toString("utf8");
+  } finally {
+    await fh.close();
+  }
+}
+
 export async function readTranscript(path: string): Promise<Transcript> {
   try {
     const st = await stat(path);
     const hit = cache.get(path);
     if (hit && hit.mtimeMs === st.mtimeMs) return hit;
-    const fh = await open(path, "r");
-    const len = Math.min(st.size, TAIL_BYTES);
-    const buf = Buffer.alloc(len);
-    await fh.read(buf, 0, len, st.size - len);
-    await fh.close();
-    const out = { mtimeMs: st.mtimeMs, ...parseTail(buf.toString("utf8")) };
+    const out = { mtimeMs: st.mtimeMs, ...parseTail(await readTail(path, st.size)) };
     cache.set(path, out);
     return out;
   } catch {
@@ -44,13 +54,65 @@ export async function readTranscript(path: string): Promise<Transcript> {
   }
 }
 
-export function parseTail(text: string): Transcript {
+function records(text: string): Rec[] {
   const recs: Rec[] = [];
   for (const line of text.split("\n")) {
     if (!line.startsWith("{")) continue;
     try { recs.push(obj(JSON.parse(line))); } catch { /* partial first line */ }
   }
+  return recs;
+}
+
+export function parseTail(text: string): Transcript {
+  const recs = records(text);
   return { ...latest(recs), ...openTasks(recs) };
+}
+
+// How often a topic comes up in the transcript tail, when it last did, and the words around that last time.
+export type TopicHits = { hits: number; lastAt?: number; snippet: string };
+
+export async function searchTranscript(path: string, topic: RegExp): Promise<TopicHits> {
+  let text: string;
+  try { text = await readTail(path, (await stat(path)).size); } catch { return { hits: 0, snippet: "" }; }
+  return searchTail(text, topic);
+}
+
+// topic needs the g flag. Oldest first, so the last match seen is the newest.
+export function searchTail(text: string, topic: RegExp): TopicHits {
+  const out: TopicHits = { hits: 0, snippet: "" };
+  for (const rec of records(text)) {
+    for (const s of conversation(rec)) {
+      for (const m of s.matchAll(topic)) {
+        out.hits++;
+        out.lastAt = timeOf(rec) || out.lastAt;
+        out.snippet = short(s.slice(Math.max(0, m.index - 60), m.index + m[0].length + 60).replace(/\s+/g, " ").trim(), 140);
+      }
+    }
+  }
+  return out;
+}
+
+// The conversation in a record: prompts, queued messages, replies, tool calls and their results, PR links.
+// Not the request dumps and file snapshots, which repeat the system prompt and whole files.
+function conversation(rec: Rec): string[] {
+  const out: string[] = [];
+  const add = (v: unknown) => { if (typeof v === "string" && v) out.push(v); };
+  const content = obj(rec.message).content;
+  if (rec.type === "user" || rec.type === "assistant") add(content);
+  for (const c of contentOf(rec)) {
+    add(c.text);
+    if (c.type === "tool_use") add(JSON.stringify(c.input ?? {}));
+    if (c.type === "tool_result") {
+      add(c.content);
+      if (Array.isArray(c.content)) for (const part of c.content) add(obj(part).text);
+    }
+  }
+  if (rec.type === "queue-operation") add(rec.content);
+  add(obj(rec.attachment).prompt);
+  if (rec.type === "pr-link") { add(rec.prUrl); add(`${str(rec.prRepository) ?? ""}#${String(rec.prNumber ?? "")}`); }
+  if (rec.type === "custom-title") add(rec.customTitle);
+  if (rec.type === "ai-title") add(rec.aiTitle);
+  return out;
 }
 
 const contentOf = (rec: Rec): Rec[] => {
@@ -64,8 +126,12 @@ function latest(recs: Rec[]): Transcript {
   const out: Transcript = { title: "", lastText: "" };
   const answered = new Set<unknown>();
   for (const rec of recs.toReversed()) {
-    if (out.title && out.tool && out.lastText && out.promptAt) break;
+    if (out.title && out.tool && out.lastText && out.promptAt && out.model && out.branch) break;
     if (!out.title && rec.type === "ai-title") out.title = str(rec.aiTitle) ?? "";
+    out.branch ??= str(rec.gitBranch) || undefined;
+    // A reply Claude Code writes itself, such as an API error, has the model "<synthetic>".
+    const model = rec.type === "assistant" ? str(obj(rec.message).model) : undefined;
+    if (!out.model && model && model !== "<synthetic>") out.model = model;
     const content = contentOf(rec);
     if (rec.type === "user") for (const c of content) if (c.type === "tool_result") answered.add(c.tool_use_id);
     if (!out.promptAt && rec.type === "user" && obj(rec.origin).kind === "human") out.promptAt = timeOf(rec) || undefined;
@@ -76,6 +142,8 @@ function latest(recs: Rec[]): Transcript {
       if (!out.lastText && said) out.lastText = said;
     }
   }
+  // HEAD names no branch: the checkout is detached.
+  if (out.branch === "HEAD") out.branch = undefined;
   return out;
 }
 

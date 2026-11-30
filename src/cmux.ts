@@ -10,11 +10,12 @@ const ID = /^[0-9A-Za-z-]{8,64}$/;
 
 export type Target = { window: string; workspace: string; surface: string };
 
-// A terminal surface in cmux, with the names cmux shows for it.
-export type PaneInfo = Target & { tty: string; workspaceTitle: string; description: string; surfaceTitle: string };
+// A terminal surface in cmux, with the names cmux shows for it. The refs ("workspace:12") are the short
+// handles cmux commands take as well as the ids.
+export type PaneInfo = Target & { tty: string; workspaceTitle: string; description: string; surfaceTitle: string; workspaceRef: string; surfaceRef: string };
 
-type Surface = { id: string; tty?: string | null; title?: string };
-type Workspace = { id: string; title?: string; description?: string | null; panes?: { surfaces?: Surface[] }[] };
+type Surface = { id: string; ref?: string; tty?: string | null; title?: string };
+type Workspace = { id: string; ref?: string; title?: string; description?: string | null; panes?: { surfaces?: Surface[] }[] };
 type Tree = { windows?: { id: string; workspaces?: Workspace[] }[] };
 
 async function cmux(args: string[]) {
@@ -34,6 +35,7 @@ export async function readPanes(): Promise<PaneInfo[]> {
           out.push({
             window: w.id, workspace: ws.id, surface: s.id, tty: s.tty,
             workspaceTitle: ws.title ?? "", description: ws.description ?? "", surfaceTitle: s.title ?? "",
+            workspaceRef: ws.ref ?? "", surfaceRef: s.ref ?? "",
           });
         }
       }

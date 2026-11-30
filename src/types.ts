@@ -29,12 +29,16 @@ export type Agent = {
   manager?: boolean;
 };
 
-// How the rest of the office is doing, by tier. Managers get it; it leaves out managers and desks that left.
-export type Team = Record<Tier, number>;
+// What a session is up to, as a manager sees it. A manager reads the results, so Finished and Asleep
+// are both idle: free for new work. needs-you is the urgent tier; helpers is the background state.
+export type Activity = "needs-you" | "working" | "helpers" | "idle";
+
+// How the rest of the office is doing, by activity. Managers get it; it leaves out managers and desks that left.
+export type Team = Record<Activity, number>;
 
 // What the page gets: the agent plus what the server worked out about attention.
 // label names the state ("Needs permission"); detailLabel tags the detail line ("Asks").
-export type ViewAgent = Agent & { tier: Tier; label: string; detailLabel: string; team?: Team };
+export type ViewAgent = Agent & { tier: Tier; activity: Activity; label: string; detailLabel: string; team?: Team };
 
 export type Settings = {
   urgentSound: boolean;

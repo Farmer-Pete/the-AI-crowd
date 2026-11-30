@@ -18,6 +18,7 @@ It uses no AI and spends no tokens. It reads the files Claude Code already write
 | ![Finished](docs/states/finished.png) | **Finished.** Leaning back with tea until you look at the result. Falls asleep 30 minutes after you look, or after 2 hours if you never do. |
 | ![Finished, with a shell running](docs/states/shell.png) | **Finished, with a shell running.** Gears turn on the monitor while a background shell still runs, such as a dev server or a wait on a deploy. The agent may or may not be waiting on it, so it still counts as Finished. Hover the screen to see what's running. |
 | ![Asleep](docs/states/asleep.png) | **Asleep.** Nothing new for a while. |
+| ![Manager](docs/states/manager.png) | **Manager.** A session you named Manager (with `/rename` or by renaming its cmux workspace) gets the corner office, pinned first. It reads the others' results for you, so its monitor shows one dot per session by what it's doing: red blinks for needs you, green for working, amber for waiting on helpers, blue for idle (finished or asleep). Hover the monitor for the names. Press M to jump to it. |
 
 ## Install
 
@@ -45,6 +46,42 @@ cmux new-pane --type browser --placement dock --url http://localhost:4747
 ```
 
 In the Dock, ⌥⌘B shows or hides it, and ⇧⌘E focuses it with the top agent already picked. ↑↓ pick an agent, and Enter jumps to it. Those are cmux's default keys. The Dock shows yours if you changed them.
+
+## For programs: the JSON API
+
+A manager session, or any script on this machine, can read the office as JSON. Both endpoints answer only requests addressed to `localhost` or `127.0.0.1`.
+
+**`GET /api/agents`** lists every session. Each entry has what the page shows (`state`, `tier`, `activity`, `label`, `detail`, `helpers`, `shells`, `since`) plus what it takes to reach the session: `name` (the address `SendMessage` takes), `pid`, `tty`, `socket` (its message socket), `cwd` (absolute), `model`, `branch`, and `cmux` (window, workspace, and surface ids, with the `workspace:N` and `surface:N` refs). A field is `null` when unknown.
+
+```sh
+curl -s localhost:4747/api/agents | jq '.agents[] | {name, state, detail}'
+curl -s 'localhost:4747/api/agents?state=urgent'            # everyone who needs you
+curl -s 'localhost:4747/api/agents?state=permission,question'
+```
+
+`?topic=` keeps the sessions that mention a ticket key, repo, or PR number, and says where in `topic.in`. A session with the topic in its title, name, branch, or folder comes first, then the most mentions in the recent transcript. The topic matches as a whole token in any case, so `SEG-38` doesn't match `SEG-387`.
+
+```sh
+curl -s 'localhost:4747/api/agents?topic=SEG-387' | jq '.agents[] | {name, in: .topic.in, hits: .topic.hits, snippet: .topic.snippet}'
+```
+
+**`GET /api/wait`** holds the request until the session reaches a state, then answers with `reason` (`matched`, `timeout`, or `gone` when the session ended), its `state`, and the session's roster entry. Hook events answer it at once. Sessions without the plugin answer within the 2-second registry read.
+
+| Parameter | Meaning |
+|---|---|
+| `agent` | The session id, `id` in the roster. Required. |
+| `until` | States to wait for, comma-separated: `review` (finished a turn), `idle`, `permission`, `question`, `error`, `waiting`, `working`, `background`. `urgent` stands for every state that needs you. Leave it out to wait for the next change of state. |
+| `after` | Epoch milliseconds, or `now`. Only a state entered later counts. Without it, a session already in a wanted state answers at once. |
+| `timeout` | Seconds, default 600, at most 3600. |
+
+To wait for a session you just gave work, take the time before you send the message, so a fast finish still counts:
+
+```sh
+t=$(($(date +%s) * 1000))   # then send the message
+curl -s "localhost:4747/api/wait?agent=<id>&until=review,urgent&after=$t&timeout=1800" | jq '{reason, state, detail: .agent.detail}'
+```
+
+In Claude Code, run that curl as a background shell. It exits when the session finishes or needs you, and that wakes your session.
 
 ## Working on it
 

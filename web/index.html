@@ -82,6 +82,11 @@
   .va tr.row.manager .who div b { color: #f2cf63; }
   .va tr.row.manager .src { color: var(--gold); border-color: var(--gold); }
   .va tr.row.manager + tr.helper td { color: #c9b27a; }
+  /* The team line's counts, in the colors of the manager's monitor dots. */
+  .act { font-weight: 600; white-space: nowrap; }
+  .act::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; background: currentColor; vertical-align: 1px; }
+  .act.needs-you { color: var(--urgent); } .act.needs-you::before { animation: blink 1s steps(2) infinite; }
+  .act.working { color: var(--phosphor); } .act.helpers { color: var(--review); } .act.idle { color: #8396c4; }
   .va tr.row.selected td { background: #7dff8a14; }
   .va tr.row.selected td:first-child { box-shadow: inset 3px 0 0 var(--phosphor); }
   .va .who { display: flex; gap: 10px; align-items: center; }

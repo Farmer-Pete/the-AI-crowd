@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ASLEEP_AFTER_MS, UNSEEN_ASLEEP_AFTER_MS, createStore, type HookEvent } from "./store.ts";
 import type { RegistryEntry } from "./registry.ts";
+import type { State } from "./types.ts";
 
 function setup() {
   let now = 1_000_000;
@@ -140,7 +141,7 @@ test("the view puts urgent first, then the longest wait", () => {
 });
 
 const pane = (workspaceTitle: string, surfaceTitle: string, description = "") => ({
-  window: "w", workspace: "ws", surface: "sf", tty: "ttys001", workspaceTitle, surfaceTitle, description,
+  window: "w", workspace: "ws", surface: "sf", tty: "ttys001", workspaceTitle, surfaceTitle, description, workspaceRef: "workspace:1", surfaceRef: "surface:2",
 });
 
 test("a renamed cmux workspace names the session, with its description on hover", () => {
@@ -272,7 +273,7 @@ test("an AI title or a word that only contains manager doesn't make a manager", 
   assert.equal(one()?.manager, false, "a workspace that only mirrors the terminal title");
 });
 
-test("a manager is pinned first and counts the rest of the office by tier", () => {
+test("a manager is pinned first and counts the rest of the office by activity", () => {
   let now = 0;
   const store = createStore(() => now);
   const entry = (sessionId: string, status: string, extra: Partial<RegistryEntry> = {}) =>
@@ -285,8 +286,34 @@ test("a manager is pinned first and counts the rest of the office by tier", () =
   ]);
   const view = store.view();
   assert.deepEqual(view.map((a) => a.id), ["boss", "asker", "done", "worker"]);
-  assert.deepEqual(view[0]?.team, { urgent: 1, review: 1, quiet: 1 });
+  assert.deepEqual(view[0]?.team, { "needs-you": 1, working: 1, helpers: 0, idle: 1 });
   assert.equal(view[1]?.team, undefined, "only managers get the team count");
+});
+
+const inState = (state: State) => ({ id: state, source: "live" as const, title: "", project: "", cwd: "~", state, since: 0, detail: "", helpers: [] });
+
+test("activity: urgent needs you, Finished and Asleep are both idle, helpers is waiting on helpers", () => {
+  const store = createStore(() => 0);
+  const states: State[] = ["permission", "question", "error", "waiting", "working", "background", "review", "idle"];
+  const activity = Object.fromEntries(store.view(states.map(inState)).map((a) => [a.id, a.activity]));
+  assert.deepEqual(activity, {
+    permission: "needs-you", question: "needs-you", error: "needs-you", waiting: "needs-you",
+    working: "working", background: "helpers", review: "idle", idle: "idle",
+  });
+});
+
+test("the registry, ps, and transcript give what it takes to reach a session", () => {
+  const { store } = setup();
+  store.applyRegistry([{
+    reg: reg("idle", { pid: 4242, name: "SEG-387 fixer", socket: "/tmp/cc-socks/4242.sock" }),
+    tr: { title: "", lastText: "", model: "claude-opus-5-5", branch: "SEG-387-retries" },
+    pane: pane("SEG-387", "zsh"), tty: "ttys009",
+  }]);
+  assert.deepEqual(store.where("s1")?.plumbing, {
+    name: "SEG-387 fixer", pid: 4242, tty: "ttys009", socket: "/tmp/cc-socks/4242.sock", model: "claude-opus-5-5", branch: "SEG-387-retries",
+  });
+  assert.equal(store.where("s1")?.cwd, "/work/api");
+  assert.equal(store.where("s1")?.target?.surfaceRef, "surface:2");
 });
 
 test("demo agents can be touched too", () => {

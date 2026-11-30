@@ -4,7 +4,7 @@
 
 import { basename } from "node:path";
 import { homedir } from "node:os";
-import type { Agent, State, Team, Tier, ViewAgent } from "./types.ts";
+import type { Activity, Agent, State, Team, Tier, ViewAgent } from "./types.ts";
 import { describeTool, firstLine, short, type Rec, type Task, type Transcript } from "./transcript.ts";
 import type { RegistryEntry } from "./registry.ts";
 import type { PaneInfo } from "./cmux.ts";
@@ -34,17 +34,22 @@ export type HookEvent = {
 // Where the session runs in cmux, when a hook reported it.
 export type Pane = { surface?: string; workspace?: string };
 
+// What another program needs to reach a session, from the registry, ps, and the transcript.
+// name is Claude Code's name for the session, the address other sessions send messages to.
+export type Plumbing = { name?: string; pid?: number; tty?: string; socket?: string; model?: string; branch?: string };
+
 type Session = Agent & {
   cwdAbs: string;
   hooked: boolean;
   lastHookAt: number;
   pane: Pane;
   target?: PaneInfo;
+  plumbing: Plumbing;
   helperTypes: Map<string, string>;
   awaiting: Task[]; // helpers it waits on, from the transcript
 };
 
-const URGENT = new Set<State>(["permission", "question", "error", "waiting"]);
+export const URGENT = new Set<State>(["permission", "question", "error", "waiting"]);
 const TIER_ORDER: Record<Tier, number> = { urgent: 0, review: 1, quiet: 2 };
 const LABEL: Record<State, string> = {
   working: "Working", background: "Waiting on helpers", permission: "Needs permission", question: "Asked you", error: "Errored",
@@ -74,7 +79,7 @@ export function createStore(clock: () => number = Date.now) {
       s = {
         id, source: "live", title: "", project: basename(cwd), cwd: tilde(cwd), cwdAbs: cwd,
         state: "idle", since: clock(), detail: "", helpers: [],
-        hooked: false, lastHookAt: 0, pane: {}, helperTypes: new Map(), awaiting: [],
+        hooked: false, lastHookAt: 0, pane: {}, plumbing: {}, helperTypes: new Map(), awaiting: [],
       };
       sessions.set(id, s);
     }
@@ -132,9 +137,9 @@ export function createStore(clock: () => number = Date.now) {
 
   // Claude Code names a session once, early on. A name someone picked says better what the session
   // works on now: a renamed cmux workspace (its title differs from the terminal's own title), then /rename.
-  function applyRegistry(entries: { reg: RegistryEntry; tr: Transcript; pane?: PaneInfo }[]) {
+  function applyRegistry(entries: { reg: RegistryEntry; tr: Transcript; pane?: PaneInfo; tty?: string }[]) {
     const ids = new Set(entries.map((e) => e.reg.sessionId));
-    for (const { reg, tr, pane } of entries) {
+    for (const { reg, tr, pane, tty } of entries) {
       const s = session(reg.sessionId, reg.cwd);
       s.cwdAbs = reg.cwd;
       s.cwd = tilde(reg.cwd);
@@ -146,6 +151,7 @@ export function createStore(clock: () => number = Date.now) {
       s.touchedAt = tr.promptAt;
       s.about = renamed?.description || undefined;
       s.target = pane;
+      s.plumbing = { name: reg.name || undefined, pid: reg.pid, tty, socket: reg.socket, model: tr.model, branch: tr.branch };
       s.awaiting = awaited(tr, reg);
       // Only while the registry says a shell runs, and only shells from this process.
       s.shells = reg.status === "shell"
@@ -165,17 +171,18 @@ export function createStore(clock: () => number = Date.now) {
       : a.state === "review" && a.source === "live" && clock() - a.since >= UNSEEN_ASLEEP_AFTER_MS;
     const state: State = asleep ? "idle" : a.state;
     const tier: Tier = URGENT.has(state) ? "urgent" : state === "review" && !seenIt ? "review" : "quiet";
+    const activity: Activity = tier === "urgent" ? "needs-you" : state === "working" ? "working" : state === "background" ? "helpers" : "idle";
     const label = state === "review" && seenIt ? "Seen" : LABEL[state];
     const touchedAt = Math.max(touched.get(a.id) ?? 0, a.touchedAt ?? 0) || undefined;
     // Running shells only matter on a Finished desk, where you'd ask whether it waits on one.
     const shells = state === "review" ? a.shells : undefined;
-    return { ...a, state, tier, label, detailLabel: DETAIL_LABEL[state], touchedAt, shells };
+    return { ...a, state, tier, activity, label, detailLabel: DETAIL_LABEL[state], touchedAt, shells };
   }
 
   // Managers first, pinned, each with a count of how the others are doing.
   // Then everyone else, urgent first, then longest waiting first.
   function view(demo: Agent[] = []): ViewAgent[] {
-    const live: Agent[] = [...sessions.values()].map(({ cwdAbs, hooked, lastHookAt, pane, target, helperTypes, awaiting, ...a }) => {
+    const live: Agent[] = [...sessions.values()].map(({ cwdAbs, hooked, lastHookAt, pane, target, plumbing, helperTypes, awaiting, ...a }) => {
       const title = a.title || a.project;
       // A finished turn with helpers still out waits on them, not on you.
       if (a.state === "review" && awaiting.length) {
@@ -188,8 +195,8 @@ export function createStore(clock: () => number = Date.now) {
     for (const marks of [seen, touched]) for (const id of marks.keys()) if (!all.some((a) => a.id === id)) marks.delete(id);
     const out = all.map(decorate).toSorted((x, y) =>
       Number(Boolean(y.manager)) - Number(Boolean(x.manager)) || TIER_ORDER[x.tier] - TIER_ORDER[y.tier] || x.since - y.since);
-    const team: Team = { urgent: 0, review: 0, quiet: 0 };
-    for (const a of out) if (!a.manager && a.state !== "ended") team[a.tier]++;
+    const team: Team = { "needs-you": 0, working: 0, helpers: 0, idle: 0 };
+    for (const a of out) if (!a.manager && a.state !== "ended") team[a.activity]++;
     return out.map((a) => (a.manager ? { ...a, team } : a));
   }
 
@@ -203,7 +210,7 @@ export function createStore(clock: () => number = Date.now) {
 
   const where = (id: string) => {
     const s = sessions.get(id);
-    return s && { pane: s.pane, target: s.target };
+    return s && { pane: s.pane, target: s.target, plumbing: s.plumbing, cwd: s.cwdAbs };
   };
 
   return { applyHook, applyRegistry, view, markSeen, touch, where, hooksSeen: () => hooksSeen };

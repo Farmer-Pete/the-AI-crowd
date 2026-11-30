@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { describeTool, firstLine, parseTail } from "./transcript.ts";
+import { describeTool, firstLine, parseTail, searchTail } from "./transcript.ts";
+import { topicPattern } from "./api.ts";
 
 const line = (o: object) => JSON.stringify(o);
 
@@ -25,6 +26,35 @@ test("an answered tool call is not pending", () => {
     line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1" }] } }),
   ].join("\n");
   assert.equal(parseTail(tail).tool?.pending, false);
+});
+
+test("the latest real reply gives the model, and the latest record the git branch", () => {
+  const tail = [
+    line({ type: "assistant", gitBranch: "main", message: { model: "claude-sonnet-5-5", content: [{ type: "text", text: "Old" }] } }),
+    line({ type: "assistant", gitBranch: "SEG-387-retries", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "New" }] } }),
+    line({ type: "assistant", gitBranch: "SEG-387-retries", message: { model: "<synthetic>", content: [{ type: "text", text: "API Error" }] } }),
+  ].join("\n");
+  const t = parseTail(tail);
+  assert.equal(t.model, "claude-opus-5-5", "Claude Code's own <synthetic> replies don't count");
+  assert.equal(t.branch, "SEG-387-retries");
+  const detached = parseTail([line({ type: "user", gitBranch: "main" }), line({ type: "user", gitBranch: "HEAD" })].join("\n"));
+  assert.equal(detached.branch, undefined, "HEAD is no branch, and an older branch is out of date");
+});
+
+test("a topic search counts mentions in the conversation and keeps the newest", () => {
+  const tail = [
+    line({ type: "user", timestamp: "2026-11-30T10:00:00Z", message: { content: "Work SEG-387 please" } }),
+    line({ type: "assistant", timestamp: "2026-11-30T10:01:00Z", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git switch -c seg-387-retries" } }] } }),
+    line({ type: "user", timestamp: "2026-11-30T10:02:00Z", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "SEG-3870 is unrelated" }] }] } }),
+    line({ type: "pr-link", timestamp: "2026-11-30T10:03:00Z", prNumber: 212, prRepository: "dragos/api", prUrl: "https://github.com/dragos/api/pull/212" }),
+    line({ type: "api-request-blob", timestamp: "2026-11-30T10:04:00Z", params: { system: "SEG-387 in a request dump" } }),
+  ].join("\n");
+  const seg = searchTail(tail, topicPattern("seg-387"));
+  assert.equal(seg.hits, 2, "the prompt and the tool call; not SEG-3870, not the request dump");
+  assert.equal(seg.lastAt, Date.parse("2026-11-30T10:01:00Z"));
+  assert.match(seg.snippet, /git switch -c seg-387-retries/);
+  assert.equal(searchTail(tail, topicPattern("#212")).hits, 1, "a PR link reads as repo#number");
+  assert.equal(searchTail(tail, topicPattern("#21")).hits, 0);
 });
 
 test("tool calls read as short phrases", () => {
