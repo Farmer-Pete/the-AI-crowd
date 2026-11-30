@@ -49,14 +49,20 @@ In the Dock, ⌥⌘B shows or hides it, and ⇧⌘E focuses it with the top agen
 
 ## For programs: the JSON API
 
-A manager session, or any script on this machine, can read the office as JSON. Both endpoints answer only requests addressed to `localhost` or `127.0.0.1`.
+A manager session, or any script on this machine, can read the office as JSON. Every endpoint answers only requests addressed to `localhost` or `127.0.0.1`. All of them only read, except `POST /api/spawn`, which opens a new session.
 
-**`GET /api/agents`** lists every session. Each entry has what the page shows (`state`, `tier`, `activity`, `label`, `detail`, `helpers`, `shells`, `since`) plus what it takes to reach the session: `name` (the address `SendMessage` takes), `pid`, `tty`, `socket` (its message socket), `cwd` (absolute), `model`, `branch`, and `cmux` (window, workspace, and surface ids, with the `workspace:N` and `surface:N` refs). A field is `null` when unknown.
+**`GET /api/agents`** lists every session. Each entry has what the page shows (`state`, `tier`, `activity`, `label`, `detail`, `helpers`, `shells`, `since`) plus:
+
+- How to reach it: `name` (the address `SendMessage` takes), `pid`, `tty`, `socket` (its message socket), `cwd` (absolute), `model`, `branch`, and `cmux` (window, workspace, and surface ids, with the `workspace:N` and `surface:N` refs). `cmux.surfaces` lists the other tabs in its workspace, with each browser tab's `url`.
+- How much room it has: `contextTokens` (the prompt size of its latest reply), `contextWindow`, `contextPercent`, and `costTodayUsd`. The cost adds up today's replies, its subagents' included, at API list prices. It's an estimate of what the tokens are worth, not your bill, and it's `null` on a day a model ran that has no known price.
+
+A field is `null` when unknown. A session that ended in the last 30 minutes stays at the end of the list with `state` `gone` and `endedAt`, as it last looked, so you can tell a closed session from one that never existed.
 
 ```sh
-curl -s localhost:4747/api/agents | jq '.agents[] | {name, state, detail}'
+curl -s localhost:4747/api/agents | jq '.agents[] | {name, state, detail, contextPercent, costTodayUsd}'
 curl -s 'localhost:4747/api/agents?state=urgent'            # everyone who needs you
 curl -s 'localhost:4747/api/agents?state=permission,question'
+curl -s 'localhost:4747/api/agents?state=gone'              # closed lately
 ```
 
 `?topic=` keeps the sessions that mention a ticket key, repo, or PR number, and says where in `topic.in`. A session with the topic in its title, name, branch, or folder comes first, then the most mentions in the recent transcript. The topic matches as a whole token in any case, so `SEG-38` doesn't match `SEG-387`.
@@ -65,7 +71,14 @@ curl -s 'localhost:4747/api/agents?state=permission,question'
 curl -s 'localhost:4747/api/agents?topic=SEG-387' | jq '.agents[] | {name, in: .topic.in, hits: .topic.hits, snippet: .topic.snippet}'
 ```
 
-**`GET /api/wait`** holds the request until the session reaches a state, then answers with `reason` (`matched`, `timeout`, or `gone` when the session ended), its `state`, and the session's roster entry. Hook events answer it at once. Sessions without the plugin answer within the 2-second registry read.
+**`GET /api/agents/<id>/last`** reads what a session reported, from its transcript, so you don't have to read its screen. It gives the latest exchange: the prompt, with `source` (`human`, `peer` with `from`, or `task-notification`), then the last thing the assistant said in reply. The narration between tool calls is left out. `?turns=N` gives the last N exchanges, at most 20. Each message has `role`, `at`, and `text`, and a text over 16 KB is cut, with a marker and `truncated` set to the bytes cut. While the session is still working, the reply is its latest text so far, so check `state`. It works for a gone session too.
+
+```sh
+curl -s localhost:4747/api/agents/<id>/last | jq -r '.turns[-1].text'
+curl -s 'localhost:4747/api/agents/<id>/last?turns=3' | jq '.turns[] | {role, source, text}'
+```
+
+**`GET /api/wait`** holds the request until the session reaches a state, then answers with `reason` (`matched`, `timeout`, or `gone` when the session ended), its `state`, and the session's roster entry. Hook events answer it at once. Sessions without the plugin answer within the 2-second registry read. A wait on a session that ended lately answers `gone` at once.
 
 | Parameter | Meaning |
 |---|---|
@@ -82,6 +95,13 @@ curl -s "localhost:4747/api/wait?agent=<id>&until=review,urgent&after=$t&timeout
 ```
 
 In Claude Code, run that curl as a background shell. It exits when the session finishes or needs you, and that wakes your session.
+
+**`POST /api/spawn`** is the one endpoint that changes something: it opens a cmux workspace with the `name` you give, in `cwd`, and runs `claude --session-id <id> --name <name>` in its terminal. It picks the session id itself, so it waits for that session and no other, and answers `201` with the session's roster entry, socket included, once Claude Code registers it. A request that carries an `Origin` header, which every browser sends, gets `403`, so a web page can't open sessions. `timeout` (in the query or the body) is in seconds, default 60, at most 300. When Claude doesn't register in time, the answer is `504` with the workspace it left open. Look at that workspace for a prompt, such as whether to trust the folder.
+
+```sh
+curl -s -X POST localhost:4747/api/spawn -H 'content-type: application/json' \
+  -d '{"name": "SEG-400", "cwd": "~/Code/network-config-analysis"}' | jq '{id: .agent.id, name: .agent.name, socket: .agent.socket}'
+```
 
 ## Working on it
 

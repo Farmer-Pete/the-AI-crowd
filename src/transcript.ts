@@ -29,10 +29,10 @@ const cache = new Map<string, Transcript & { mtimeMs: number }>();
 export const transcriptPath = (cwd: string, sessionId: string) =>
   join(PROJECTS_DIR, cwd.replace(/[^a-zA-Z0-9]/g, "-"), `${sessionId}.jsonl`);
 
-async function readTail(path: string, size: number): Promise<string> {
+async function readTail(path: string, size: number, most = TAIL_BYTES): Promise<string> {
   const fh = await open(path, "r");
   try {
-    const len = Math.min(size, TAIL_BYTES);
+    const len = Math.min(size, most);
     const buf = Buffer.alloc(len);
     await fh.read(buf, 0, len, size - len);
     return buf.toString("utf8");
@@ -66,6 +66,68 @@ function records(text: string): Rec[] {
 export function parseTail(text: string): Transcript {
   const recs = records(text);
   return { ...latest(recs), ...openTasks(recs) };
+}
+
+// One message of a conversation. A user message says who sent it: you (human), another session (peer,
+// named in from), or a background task that finished. truncated: how many bytes were cut from the end.
+export type Turn = {
+  role: "user" | "assistant"; at: number | null; text: string;
+  source?: "human" | "peer" | "task-notification"; from?: string; truncated?: number;
+};
+const TURN_BYTES = 16_384;
+const LAST_TAIL_BYTES = 4 * 1024 * 1024;
+
+export async function readLastTurns(path: string, exchanges: number): Promise<Turn[] | undefined> {
+  try {
+    const st = await stat(path);
+    return lastTurns(await readTail(path, st.size, LAST_TAIL_BYTES), exchanges);
+  } catch {
+    return undefined;
+  }
+}
+
+// The last few exchanges: each prompt, then the last thing the assistant said in reply, which is its report.
+// Its narration between tool calls is left out. An exchange the tail cut in two has no prompt.
+export function lastTurns(text: string, exchanges: number): Turn[] {
+  const out: { prompt?: Turn; reply?: Turn; replyId?: string }[] = [];
+  for (const rec of records(text)) {
+    if (rec.isSidechain) continue;
+    const prompt = promptOf(rec);
+    if (prompt) { out.push({ prompt }); continue; }
+    if (rec.type !== "assistant") continue;
+    const said = contentOf(rec).flatMap((c) => (c.type === "text" && str(c.text)?.trim() ? [str(c.text) ?? ""] : []));
+    if (!said.length) continue;
+    let ex = out.at(-1);
+    if (!ex) out.push((ex = {}));
+    // Claude Code writes each block of a reply as its own record, all with the reply's message id.
+    const id = str(obj(rec.message).id);
+    if (ex.reply && id && ex.replyId === id) ex.reply.text += `\n\n${said.join("\n\n")}`;
+    else ex.reply = { role: "assistant", at: timeOf(rec) || null, text: said.join("\n\n") };
+    ex.replyId = id;
+  }
+  return out.slice(-exchanges).flatMap((ex) => [ex.prompt, ex.reply]).filter((t): t is Turn => t !== undefined).map(capTurn);
+}
+
+function promptOf(rec: Rec): Turn | undefined {
+  if (rec.type !== "user") return undefined;
+  const origin = obj(rec.origin);
+  const kind = str(origin.kind);
+  const content = obj(rec.message).content;
+  const text = typeof content === "string" ? content : contentOf(rec).map((c) => (c.type === "text" ? str(c.text) ?? "" : "")).join("\n");
+  const at = timeOf(rec) || null;
+  if (kind === "peer") return { role: "user", at, source: "peer", from: str(origin.name), text: str(origin.body) ?? text };
+  if (kind === "human" || kind === "task-notification") return { role: "user", at, source: kind, text };
+  // Older transcripts mark no origin: a prompt is then a user message that isn't a tool result or meta text.
+  if (kind || rec.isMeta || contentOf(rec).some((c) => c.type === "tool_result") || !text.trim()) return undefined;
+  return { role: "user", at, source: "human", text };
+}
+
+function capTurn(t: Turn): Turn {
+  const bytes = Buffer.from(t.text);
+  if (bytes.length <= TURN_BYTES) return t;
+  const cut = bytes.length - TURN_BYTES;
+  // Cutting mid-character leaves a replacement character, so drop it.
+  return { ...t, text: `${bytes.subarray(0, TURN_BYTES).toString("utf8").replace(/\uFFFD$/, "")}\n… [cut ${cut} more bytes]`, truncated: cut };
 }
 
 // How often a topic comes up in the transcript tail, when it last did, and the words around that last time.

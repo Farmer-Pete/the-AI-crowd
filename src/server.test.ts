@@ -1,15 +1,18 @@
-// Runs the real server on a free port, with a throwaway HOME that holds two sessions in the registry
-// and their transcripts, and no cmux on the PATH. Hook events go in by POST, as the plugin sends them.
+// Runs the real server on a free port, with a throwaway HOME that holds two sessions in the registry,
+// their transcripts, and a model catalog. Hook events go in by POST, as the plugin sends them.
+// A fake cmux on the PATH lists one workspace and opens new ones; a workspace it opens starts a fake
+// claude that registers itself the way Claude Code does.
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RosterAgent } from "./api.ts";
+import type { GoneAgent, RosterAgent } from "./api.ts";
+import type { Turn } from "./transcript.ts";
 
 let home = "";
 let base = "";
@@ -35,15 +38,57 @@ function freePort(): Promise<number> {
   });
 }
 
+// The fake claude: writes its registry file, as Claude Code does at start, then stays alive.
+const FAKE_CLAUDE = `
+const [id, cwd, name, home] = process.argv.slice(1);
+require("fs").appendFileSync(home + "/spawned.pids", process.pid + "\\n");
+require("fs").writeFileSync(home + "/.claude/sessions/" + process.pid + ".json", JSON.stringify({
+  pid: process.pid, sessionId: id, cwd, name, nameSource: "user", status: "idle", statusUpdatedAt: Date.now(),
+  messagingSocketPath: "/tmp/cc-socks/" + process.pid + ".sock", kind: "interactive", entrypoint: "cli" }));
+setInterval(() => {}, 1e6);`;
+
+// The fake cmux: a workspace with the owner's terminal and a browser tab, and workspace create, which runs
+// the fake claude unless the name says never. It parses the command line the way a shell would quote it.
+const FAKE_CMUX = (node: string) => `#!${node}
+const args = process.argv.slice(2);
+const tree = { windows: [{ id: "WIN", workspaces: [{ id: "WS-1", ref: "workspace:1", title: "SEG-387 fixer", panes: [{ surfaces: [
+  { id: "SURF-OWNER", ref: "surface:1", type: "terminal", tty: "ttys999", title: "claude" },
+  { id: "SURF-WEB", ref: "surface:2", type: "browser", title: "PR #212", url: "https://github.com/dragos/api/pull/212" },
+] }] }] }] };
+if (args.includes("tree")) { process.stdout.write(JSON.stringify(tree)); process.exit(0); }
+if (args.includes("create")) {
+  const command = args[args.indexOf("--command") + 1];
+  const cwd = args[args.indexOf("--cwd") + 1];
+  const id = command.match(/--session-id (\\S+)/)[1];
+  const name = command.match(/--name '((?:[^']|'\\\\'')*)'$/)[1].replaceAll("'\\\\''", "'");
+  if (!name.includes("never")) {
+    require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(FAKE_CLAUDE)}, id, cwd, name, process.env.HOME], { detached: true, stdio: "ignore" }).unref();
+  }
+  process.stdout.write(JSON.stringify({ workspace_id: "WS-NEW", workspace_ref: "workspace:9", surface_id: "SURF-NEW", surface_ref: "surface:9" }));
+  process.exit(0);
+}
+process.exit(1);
+`;
+
 before(async () => {
   home = await mkdtemp(join(tmpdir(), "ai-crowd-test-"));
   await mkdir(join(home, ".claude", "sessions"), { recursive: true });
+  const bin = join(home, "bin");
+  await mkdir(bin);
+  await writeFile(join(bin, "cmux"), FAKE_CMUX(process.execPath));
+  await chmod(join(bin, "cmux"), 0o755);
+  await mkdir(join(home, ".claude", "cache", "model-catalog"), { recursive: true });
+  await writeFile(join(home, ".claude", "cache", "model-catalog", "cc.json"),
+    line({ catalog: { config: { models: [{ id: "claude-opus-5-5", runtime: { max_input_tokens: 1_000_000 } }] } } }));
   // Two live PIDs stand in for two Claude Code processes: this test's and its parent's.
   await session("owner", process.pid, join(home, "work", "api"),
     { name: "SEG-387 fixer", nameSource: "user", status: "idle", statusUpdatedAt: Date.now() - 60_000, messagingSocketPath: `/tmp/cc-socks/${process.pid}.sock` },
     [
       { type: "user", timestamp: at(90), gitBranch: "SEG-387-retries", origin: { kind: "human" }, message: { content: "Work SEG-387" } },
-      { type: "assistant", timestamp: at(80), gitBranch: "SEG-387-retries", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "Retries back off now." }] } },
+      {
+        type: "assistant", timestamp: at(80), gitBranch: "SEG-387-retries", requestId: "req-1",
+        message: { model: "claude-opus-5-5", usage: { input_tokens: 100, cache_read_input_tokens: 199_900, output_tokens: 50 }, content: [{ type: "text", text: "Retries back off now." }] },
+      },
     ]);
   await session("bystander", process.ppid, join(home, "work", "docs"),
     { name: "docs-1", nameSource: "derived", status: "busy", statusUpdatedAt: Date.now() - 30_000 },
@@ -53,7 +98,7 @@ before(async () => {
   base = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/server.ts"], {
     cwd: new URL("..", import.meta.url),
-    env: { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), PATH: "/usr/bin:/bin", AI_CROWD_PORT: String(port) },
+    env: { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${bin}:/usr/bin:/bin`, AI_CROWD_PORT: String(port) },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const up = server;
@@ -62,32 +107,44 @@ before(async () => {
     up.on("exit", (code) => reject(new Error(`the server exited with ${code}`)));
   });
   // The first registry read runs as the server starts. Wait until it has both sessions.
-  for (let i = 0; i < 50 && (await roster()).length < 2; i++) await new Promise((r) => setTimeout(r, 100));
+  for (let i = 0; i < 50 && (await roster()).length < 2; i++) await pause(100);
 });
 
 after(async () => {
   server?.kill();
+  const pids = await readFile(join(home, "spawned.pids"), "utf8").catch(() => "");
+  for (const pid of pids.split("\n").filter(Boolean)) process.kill(Number(pid));
   await rm(home, { recursive: true, force: true });
 });
 
-async function getJson(path: string): Promise<{ status: number; body: Record<string, unknown> }> {
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function getJson<T = Record<string, unknown>>(path: string): Promise<{ status: number; body: T }> {
   const res = await fetch(base + path);
   return { status: res.status, body: await res.json() };
 }
-async function roster(path = "/api/agents"): Promise<RosterAgent[]> {
+async function roster(path = "/api/agents"): Promise<(RosterAgent | GoneAgent)[]> {
   const { body } = await getJson(path);
   return Array.isArray(body.agents) ? body.agents : [];
 }
-const hook = (hook_event_name: string, session_id: string, extra: object = {}) =>
-  fetch(`${base}/api/hook`, { method: "POST", headers: { "content-type": "application/json" }, body: line({ hook_event_name, session_id, ...extra }) });
-type WaitReply = { reason: string; state: string; waitedMs: number; agent: RosterAgent | null };
-const waitFor = async (query: string): Promise<{ status: number; body: WaitReply }> => {
-  const res = await fetch(`${base}/api/wait?${query}`);
+const findIn = async (id: string, path = "/api/agents") => (await roster(path)).find((a) => a.id === id);
+const hook = (hook_event_name: string, session_id: string, extra: object = {}, headers: Record<string, string> = {}) =>
+  fetch(`${base}/api/hook`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: line({ hook_event_name, session_id, ...extra }) });
+type WaitReply = { reason: string; state: string; waitedMs: number; agent: (RosterAgent | GoneAgent) | null };
+const waitFor = (query: string) => getJson<WaitReply>(`/api/wait?${query}`);
+type SpawnReply = { error?: string; waitedMs?: number; agent?: RosterAgent; sessionId?: string; workspace?: string };
+const postSpawn = async (body: object, query = ""): Promise<{ status: number; body: SpawnReply }> => {
+  const res = await fetch(`${base}/api/spawn${query}`, { method: "POST", headers: { "content-type": "application/json" }, body: line(body) });
   return { status: res.status, body: await res.json() };
 };
+// node:http lets a test set the headers a browser would send, which fetch forbids.
+function rawStatus(method: string, path: string, headers: Record<string, string>): Promise<number | undefined> {
+  return new Promise((resolve, reject) => {
+    request(base + path, { method, headers }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", reject).end(method === "POST" ? "{}" : undefined);
+  });
+}
 
-test("GET /api/agents lists each session with what it takes to reach it", async () => {
-  const owner = (await roster()).find((a) => a.id === "owner");
+test("GET /api/agents lists each session with what it takes to reach it and how full it is", async () => {
+  const owner = await findIn("owner");
   assert.ok(owner, "the owner session is listed");
   assert.equal(owner.title, "SEG-387 fixer");
   assert.equal(owner.state, "review");
@@ -98,8 +155,10 @@ test("GET /api/agents lists each session with what it takes to reach it", async 
   assert.equal(owner.cwd, join(home, "work", "api"));
   assert.equal(owner.model, "claude-opus-5-5");
   assert.equal(owner.branch, "SEG-387-retries");
-  assert.equal(owner.cmux, null, "no cmux on the PATH");
+  assert.equal(owner.cmux, null, "no pane matches it yet");
   assert.ok("tty" in owner);
+  assert.deepEqual([owner.contextTokens, owner.contextWindow, owner.contextPercent], [200_000, 1_000_000, 20]);
+  assert.equal(owner.costTodayUsd, 0.04, "100 in, 50 out, 199,900 cache read on Claude Opus 5.5");
 });
 
 test("GET /api/agents?state= keeps the sessions in those states, and rejects a typo", async () => {
@@ -117,16 +176,23 @@ test("GET /api/agents?topic= finds the session that owns a ticket first", async 
   assert.deepEqual(await roster("/api/agents?topic=SEG-38"), [], "SEG-38 is not SEG-387");
 });
 
+test("GET /api/agents/<id>/last gives the latest prompt and the reply to it", async () => {
+  const { status, body } = await getJson<{ name: string; state: string; turns: Turn[] }>("/api/agents/owner/last");
+  assert.equal(status, 200);
+  assert.deepEqual([body.name, body.state], ["SEG-387 fixer", "review"]);
+  assert.deepEqual(body.turns.map((t) => [t.role, t.source, t.text]), [["user", "human", "Work SEG-387"], ["assistant", undefined, "Retries back off now."]]);
+  assert.equal((await getJson("/api/agents/nobody/last")).status, 404);
+  assert.equal((await getJson("/api/agents/owner/last?turns=0")).status, 400);
+});
+
 test("the API refuses a request for another host name, as a DNS rebinding page would send", async () => {
-  const status = await new Promise<number | undefined>((resolve, reject) => {
-    request(`${base}/api/agents`, { headers: { host: "evil.example" } }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", reject).end();
-  });
-  assert.equal(status, 403);
+  assert.equal(await rawStatus("GET", "/api/agents", { host: "evil.example" }), 403);
+  assert.equal(await rawStatus("GET", "/api/agents/owner/last", { host: "evil.example" }), 403);
 });
 
 test("GET /api/wait answers as soon as a hook puts the session in a wanted state", async () => {
   const waiting = waitFor("agent=owner&until=permission,question&timeout=10");
-  await new Promise((r) => setTimeout(r, 200));
+  await pause(200);
   await hook("PermissionRequest", "owner", { cwd: join(home, "work", "api"), tool_name: "Bash", tool_input: { description: "Push the branch" } });
   const { status, body } = await waiting;
   assert.equal(status, 200);
@@ -149,7 +215,7 @@ test("GET /api/wait answers at once when the session is already there, unless af
 
 test("GET /api/wait with no states answers on the next change", async () => {
   const waiting = waitFor("agent=bystander&timeout=10");
-  await new Promise((r) => setTimeout(r, 200));
+  await pause(200);
   await hook("Stop", "bystander", { last_assistant_message: "The install guide is fixed." });
   const { body } = await waiting;
   assert.deepEqual([body.reason, body.state, body.agent?.detail], ["matched", "review", "The install guide is fixed."]);
@@ -161,10 +227,45 @@ test("GET /api/wait rejects an unknown session or state", async () => {
   assert.equal((await waitFor("agent=owner&timeout=soon")).status, 400);
 });
 
-test("GET /api/wait says gone when the session ends", async () => {
+test("a session's other tabs in its workspace are listed, with a browser's URL", async () => {
+  // A hook reports the session's surface, and the next registry read matches it in the cmux tree.
+  await hook("Notification", "owner", { notification_type: "idle_prompt" }, { "x-cmux-surface": "SURF-OWNER", "x-cmux-workspace": "WS-1" });
+  let owner = await findIn("owner");
+  for (let i = 0; i < 40 && owner?.cmux?.surfaceRef !== "surface:1"; i++) { await pause(100); owner = await findIn("owner"); }
+  assert.deepEqual(owner?.cmux?.surfaces, [{ id: "SURF-WEB", ref: "surface:2", type: "browser", title: "PR #212", url: "https://github.com/dragos/api/pull/212" }]);
+});
+
+test("POST /api/spawn opens a workspace running claude and answers with the new session", async () => {
+  const { status, body } = await postSpawn({ name: "Pete's spawn test", cwd: join(home, "work", "api") }, "?timeout=10");
+  assert.equal(status, 201, JSON.stringify(body));
+  assert.equal(body.agent?.name, "Pete's spawn test", "the name survives the shell's quoting");
+  assert.equal(body.agent?.cwd, join(home, "work", "api"));
+  assert.match(body.agent?.socket ?? "", /^\/tmp\/cc-socks\/\d+\.sock$/);
+  assert.match(body.agent?.id ?? "", /^[0-9a-f-]{36}$/, "the session id the server picked");
+});
+
+test("POST /api/spawn says so when claude never registers, and checks what it's given", async () => {
+  const never = await postSpawn({ name: "never starts", cwd: join(home, "work", "api"), timeout: 1 });
+  assert.equal(never.status, 504);
+  assert.match(never.body.error ?? "", /didn't register within 1 s/);
+  assert.equal(never.body.workspace, "WS-NEW", "names the workspace it left open");
+  assert.equal((await postSpawn({ name: "x", cwd: join(home, "nowhere") })).status, 400);
+  assert.equal((await postSpawn({ name: "", cwd: home })).status, 400);
+  assert.equal(await rawStatus("POST", "/api/spawn", { "content-type": "application/json", origin: "https://evil.example" }), 403, "a web page may not spawn");
+});
+
+test("a session that ends is listed as gone, and a wait on it says gone", async () => {
   const waiting = waitFor("agent=owner&until=review&timeout=10");
-  await new Promise((r) => setTimeout(r, 200));
+  await pause(200);
+  // Out of the registry too, or the next registry read brings it back.
+  await rm(join(home, ".claude", "sessions", `${process.pid}.json`));
   await hook("SessionEnd", "owner");
   const { body } = await waiting;
-  assert.deepEqual([body.reason, body.state, body.agent], ["gone", "ended", null]);
+  assert.deepEqual([body.reason, body.state, body.agent?.id, body.agent?.state], ["gone", "gone", "owner", "gone"]);
+  const gone = await findIn("owner", "/api/agents?state=gone");
+  assert.ok(gone && "endedAt" in gone && gone.endedAt > 0, "listed with when it ended");
+  assert.equal(gone.socket, `/tmp/cc-socks/${process.pid}.sock`, "as it last looked");
+  const again = await waitFor("agent=owner&until=review");
+  assert.deepEqual([again.status, again.body.reason], [200, "gone"], "a wait on a gone session answers at once");
+  assert.equal((await getJson("/api/agents/owner/last")).status, 200, "its last reply is still readable");
 });

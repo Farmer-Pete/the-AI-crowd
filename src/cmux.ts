@@ -10,11 +10,16 @@ const ID = /^[0-9A-Za-z-]{8,64}$/;
 
 export type Target = { window: string; workspace: string; surface: string };
 
-// A terminal surface in cmux, with the names cmux shows for it. The refs ("workspace:12") are the short
-// handles cmux commands take as well as the ids.
-export type PaneInfo = Target & { tty: string; workspaceTitle: string; description: string; surfaceTitle: string; workspaceRef: string; surfaceRef: string };
+// Any tab in a workspace: a terminal, a browser (with its URL), or another kind cmux adds.
+export type SurfaceInfo = { id: string; ref: string; type: string; title: string; url: string | null };
 
-type Surface = { id: string; ref?: string; tty?: string | null; title?: string };
+// A terminal surface in cmux, with the names cmux shows for it. The refs ("workspace:12") are the short
+// handles cmux commands take as well as the ids. surfaces: every tab in its workspace, this one included.
+export type PaneInfo = Target & {
+  tty: string; workspaceTitle: string; description: string; surfaceTitle: string; workspaceRef: string; surfaceRef: string; surfaces: SurfaceInfo[];
+};
+
+type Surface = { id: string; ref?: string; type?: string; tty?: string | null; title?: string; url?: string | null };
 type Workspace = { id: string; ref?: string; title?: string; description?: string | null; panes?: { surfaces?: Surface[] }[] };
 type Tree = { windows?: { id: string; workspaces?: Workspace[] }[] };
 
@@ -29,19 +34,26 @@ export async function readPanes(): Promise<PaneInfo[]> {
   const out: PaneInfo[] = [];
   for (const w of tree.windows ?? []) {
     for (const ws of w.workspaces ?? []) {
-      for (const p of ws.panes ?? []) {
-        for (const s of p.surfaces ?? []) {
-          if (!s.tty) continue;
-          out.push({
-            window: w.id, workspace: ws.id, surface: s.id, tty: s.tty,
-            workspaceTitle: ws.title ?? "", description: ws.description ?? "", surfaceTitle: s.title ?? "",
-            workspaceRef: ws.ref ?? "", surfaceRef: s.ref ?? "",
-          });
-        }
+      const all = (ws.panes ?? []).flatMap((p) => p.surfaces ?? []);
+      const surfaces = all.map((s): SurfaceInfo => ({ id: s.id, ref: s.ref ?? "", type: s.type ?? "", title: s.title ?? "", url: s.url ?? null }));
+      for (const s of all) {
+        if (!s.tty) continue;
+        out.push({
+          window: w.id, workspace: ws.id, surface: s.id, tty: s.tty,
+          workspaceTitle: ws.title ?? "", description: ws.description ?? "", surfaceTitle: s.title ?? "",
+          workspaceRef: ws.ref ?? "", surfaceRef: s.ref ?? "", surfaces,
+        });
       }
     }
   }
   return out;
+}
+
+// Opens a workspace in the background whose terminal runs `command` in `cwd`. Throws when cmux can't.
+export async function createWorkspace(name: string, cwd: string, command: string): Promise<{ workspace: string; surface: string }> {
+  const out = JSON.parse(await cmux(["--json", "workspace", "create", "--name", name, "--cwd", cwd, "--command", command, "--id-format", "both"]));
+  if (typeof out.workspace_id !== "string" || typeof out.surface_id !== "string") throw new Error("cmux returned no workspace id");
+  return { workspace: out.workspace_id, surface: out.surface_id };
 }
 
 // The TTY of each PID, from one `ps` call.

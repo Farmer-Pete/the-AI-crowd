@@ -142,6 +142,7 @@ test("the view puts urgent first, then the longest wait", () => {
 
 const pane = (workspaceTitle: string, surfaceTitle: string, description = "") => ({
   window: "w", workspace: "ws", surface: "sf", tty: "ttys001", workspaceTitle, surfaceTitle, description, workspaceRef: "workspace:1", surfaceRef: "surface:2",
+  surfaces: [],
 });
 
 test("a renamed cmux workspace names the session, with its description on hover", () => {
@@ -304,13 +305,14 @@ test("activity: urgent needs you, Finished and Asleep are both idle, helpers is 
 
 test("the registry, ps, and transcript give what it takes to reach a session", () => {
   const { store } = setup();
+  const usage = { contextTokens: 1, contextWindow: 10, contextPercent: 10, costTodayUsd: 0.5 };
   store.applyRegistry([{
     reg: reg("idle", { pid: 4242, name: "SEG-387 fixer", socket: "/tmp/cc-socks/4242.sock" }),
     tr: { title: "", lastText: "", model: "claude-opus-5-5", branch: "SEG-387-retries" },
-    pane: pane("SEG-387", "zsh"), tty: "ttys009",
+    pane: pane("SEG-387", "zsh"), tty: "ttys009", usage,
   }]);
   assert.deepEqual(store.where("s1")?.plumbing, {
-    name: "SEG-387 fixer", pid: 4242, tty: "ttys009", socket: "/tmp/cc-socks/4242.sock", model: "claude-opus-5-5", branch: "SEG-387-retries",
+    name: "SEG-387 fixer", pid: 4242, tty: "ttys009", socket: "/tmp/cc-socks/4242.sock", model: "claude-opus-5-5", branch: "SEG-387-retries", usage,
   });
   assert.equal(store.where("s1")?.cwd, "/work/api");
   assert.equal(store.where("s1")?.target?.surfaceRef, "surface:2");

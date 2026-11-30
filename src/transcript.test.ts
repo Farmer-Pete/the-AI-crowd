@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { describeTool, firstLine, parseTail, searchTail } from "./transcript.ts";
+import { describeTool, firstLine, lastTurns, parseTail, searchTail } from "./transcript.ts";
 import { topicPattern } from "./api.ts";
 
 const line = (o: object) => JSON.stringify(o);
@@ -55,6 +55,48 @@ test("a topic search counts mentions in the conversation and keeps the newest", 
   assert.match(seg.snippet, /git switch -c seg-387-retries/);
   assert.equal(searchTail(tail, topicPattern("#212")).hits, 1, "a PR link reads as repo#number");
   assert.equal(searchTail(tail, topicPattern("#21")).hits, 0);
+});
+
+// A turn the way Claude Code writes it: a prompt, narration and a tool call, the result, then the report.
+const exchange = (prompt: object, report: string, at: string) => [
+  line({ type: "user", timestamp: at, ...prompt }),
+  line({ type: "assistant", timestamp: at, message: { id: `m-${report}`, content: [{ type: "text", text: "Checking the tests." }, { type: "tool_use", id: `t-${report}`, name: "Bash", input: {} }] } }),
+  line({ type: "user", timestamp: at, message: { content: [{ type: "tool_result", tool_use_id: `t-${report}`, content: "ok" }] } }),
+  line({ type: "user", timestamp: at, isMeta: true, message: { content: [{ type: "text", text: "Base directory for this skill: ..." }] } }),
+  line({ type: "assistant", timestamp: at, message: { id: `r-${report}`, content: [{ type: "text", text: report }] } }),
+];
+
+test("the last turns are each prompt and the report that answers it, with who asked", () => {
+  const tail = [
+    `{"partial line`,
+    line({ type: "assistant", timestamp: "2026-11-30T09:00:00Z", message: { id: "r0", content: [{ type: "text", text: "Tail end of an older turn" }] } }),
+    ...exchange({ origin: { kind: "human" }, message: { content: "Fix the grid" } }, "The grid is fixed.", "2026-11-30T10:00:00Z"),
+    ...exchange({ origin: { kind: "peer", name: "Manager", body: "Run the box tests" }, message: { content: "<cross-session-message>Run the box tests</cross-session-message>" } }, "All 15 box paths pass.", "2026-11-30T11:00:00Z"),
+  ].join("\n");
+  assert.deepEqual(lastTurns(tail, 1), [
+    { role: "user", at: Date.parse("2026-11-30T11:00:00Z"), source: "peer", from: "Manager", text: "Run the box tests" },
+    { role: "assistant", at: Date.parse("2026-11-30T11:00:00Z"), text: "All 15 box paths pass." },
+  ]);
+  assert.deepEqual(lastTurns(tail, 3).map((t) => [t.role, t.source, t.text]), [
+    ["assistant", undefined, "Tail end of an older turn"],
+    ["user", "human", "Fix the grid"],
+    ["assistant", undefined, "The grid is fixed."],
+    ["user", "peer", "Run the box tests"],
+    ["assistant", undefined, "All 15 box paths pass."],
+  ], "a turn the tail cut in two has no prompt");
+});
+
+test("a reply split over records joins up, and a long one is cut with a marker", () => {
+  const tail = [
+    line({ type: "user", origin: { kind: "human" }, message: { content: "Report" } }),
+    line({ type: "assistant", message: { id: "r1", content: [{ type: "text", text: "Part one." }] } }),
+    line({ type: "assistant", message: { id: "r1", content: [{ type: "text", text: "Part two." }] } }),
+  ].join("\n");
+  assert.equal(lastTurns(tail, 1)[1]?.text, "Part one.\n\nPart two.");
+  const long = line({ type: "assistant", message: { id: "r2", content: [{ type: "text", text: "é".repeat(10_000) }] } });
+  const cut = lastTurns(long, 1)[0];
+  assert.equal(cut?.truncated, 20_000 - 16_384);
+  assert.match(cut?.text ?? "", /^é+\n… \[cut 3616 more bytes\]$/);
 });
 
 test("tool calls read as short phrases", () => {

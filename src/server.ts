@@ -1,20 +1,24 @@
 // The AI Crowd: a local dashboard of every Claude Code session on this machine.
 // Serves the page, streams updates to it over SSE in Datastar's event format,
-// takes hook events from the plugin at POST /api/hook, and answers programs at GET /api/agents and /api/wait.
+// takes hook events from the plugin at POST /api/hook, and answers programs under /api (see the README).
 // Run: npm start   (Node 26 runs this .ts file directly)
 
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { createWaiters, findTopic, parseStates, rosterEntry } from "./api.ts";
+import { homedir } from "node:os";
+import { isAbsolute } from "node:path";
+import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, rosterEntry, type Listed } from "./api.ts";
 import { CONFIG_PATH, DEFAULTS, applySetting, loadSettings, saveSettings } from "./config.ts";
 import { demoAgents } from "./demo.ts";
-import { focus, matchPane, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
+import { createWorkspace, focus, matchPane, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
 import { readRegistry } from "./registry.ts";
 import { readShortcuts } from "./shortcuts.ts";
 import { renderChips, renderList } from "./render.ts";
 import { createStore, type HookEvent, type Store } from "./store.ts";
-import { readTranscript, searchTranscript, transcriptPath } from "./transcript.ts";
+import { readLastTurns, readTranscript, searchTranscript, transcriptPath } from "./transcript.ts";
+import { readUsage } from "./usage.ts";
 import type { PageState, Settings, Shortcuts, ViewAgent } from "./types.ts";
 
 const PORT = Number(process.env.AI_CROWD_PORT ?? 4747);
@@ -22,6 +26,8 @@ const HOST = "127.0.0.1";
 const WEB = new URL("../web/", import.meta.url);
 const MAX_BODY = 5 * 1024 * 1024; // PreToolUse for a Write carries the whole file
 const WAIT_DEFAULT_S = 600, WAIT_MAX_S = 3600;
+const SPAWN_DEFAULT_S = 60, SPAWN_MAX_S = 300;
+const TURNS_MAX = 20;
 
 const CSP = [
   "default-src 'none'",
@@ -38,8 +44,11 @@ const CSP = [
 
 const settings = loadSettings();
 const store = createStore();
-// Requests to GET /api/wait. Hook events answer them at once; registry updates cover sessions without the plugin.
+// Requests to GET /api/wait and POST /api/spawn, and sessions that ended lately. Hook events settle them
+// at once; registry updates cover sessions without the plugin.
 const waiters = createWaiters();
+const spawns = createSpawns();
+const departures = createDepartures();
 
 // Who a page is watching. The live view shows real sessions and saves settings. The /demo page
 // shows only the scripted agents, with its own store (so its own Seen marks) and settings it never saves.
@@ -70,9 +79,19 @@ async function pollRegistry() {
     tr: await readTranscript(transcriptPath(reg.cwd, reg.sessionId)),
     pane: matchPane(panes, ttys.get(reg.pid), store.where(reg.sessionId)?.pane.surface),
     tty: ttys.get(reg.pid),
+    usage: await readUsage(transcriptPath(reg.cwd, reg.sessionId)),
   })));
   store.applyRegistry(entries);
-  waiters.settle(store.view());
+  settle();
+}
+
+// After anything that may change a session: note who left, then answer the waits and spawns it settles.
+function settle() {
+  const view = store.view();
+  const roster = view.map((a) => entryFor(LIVE, a));
+  departures.observe(roster);
+  waiters.settle(view);
+  spawns.settle(roster);
 }
 
 // ---- Datastar SSE -------------------------------------------------------------
@@ -143,10 +162,11 @@ const bad = (status: number, error: string): Reply => ({ status, body: { error }
 
 const entryFor = (v: View, a: ViewAgent) => rosterEntry(a, v.demo ? undefined : store.where(a.id));
 
-// GET /api/agents: every session, ?state= keeps those in the listed states, ?topic= those that mention it.
+// GET /api/agents: every session, then the ones that ended lately as gone.
+// ?state= keeps those in the listed states, ?topic= those that mention it.
 async function listAgents(url: URL): Promise<Reply> {
   const v = viewFor(url);
-  let list = v.agents().filter((a) => a.state !== "ended").map((a) => entryFor(v, a));
+  let list: Listed[] = [...v.agents().filter((a) => a.state !== "ended").map((a) => entryFor(v, a)), ...(v.demo ? [] : departures.list())];
   const states = url.searchParams.get("state");
   if (states !== null) {
     const parsed = parseStates(states);
@@ -155,21 +175,37 @@ async function listAgents(url: URL): Promise<Reply> {
   }
   const topic = url.searchParams.get("topic")?.trim();
   if (topic) {
-    list = await findTopic(list, topic, async (e, re) => {
-      const cwd = v.demo ? undefined : store.where(e.id)?.cwd;
-      return cwd ? searchTranscript(transcriptPath(cwd, e.id), re) : { hits: 0, snippet: "" };
-    });
+    list = await findTopic(list, topic, async (e, re) => (v.demo ? { hits: 0, snippet: "" } : searchTranscript(transcriptPath(e.cwd, e.id), re)));
   }
   return { status: 200, body: { now: Date.now(), agents: list } };
 }
 
+// A live session, or one that ended lately.
+const listed = (id: string): Listed | undefined => {
+  const a = store.view().find((x) => x.id === id);
+  return a ? entryFor(LIVE, a) : departures.get(id);
+};
+
+// GET /api/agents/<id>/last?turns=N: the last N exchanges from the transcript, each prompt and the reply to it.
+async function lastReply(id: string, url: URL): Promise<Reply> {
+  const a = listed(id);
+  if (!a) return bad(404, `No session has the id "${id}". GET /api/agents lists them.`);
+  const n = Number(url.searchParams.get("turns") ?? 1);
+  if (!Number.isInteger(n) || n < 1) return bad(400, `turns is a whole number from 1 to ${TURNS_MAX}.`);
+  const turns = await readLastTurns(transcriptPath(a.cwd, id), Math.min(n, TURNS_MAX));
+  if (!turns) return bad(404, `No transcript found for "${id}".`);
+  return { status: 200, body: { id, name: a.name, title: a.title, state: a.state, turns } };
+}
+
 // GET /api/wait: holds the request until the session reaches a state, leaves, or the timeout passes.
-// Live sessions only: demo agents change on a timer, not on events.
+// Live sessions only: demo agents change on a timer, not on events. A session that ended lately answers gone at once.
 function wait(url: URL, res: ServerResponse, answer: (r: Reply) => void) {
   const q = (k: string) => url.searchParams.get(k);
   const id = q("agent") ?? "";
   const from = store.view().find((a) => a.id === id);
-  if (!from) return answer(bad(404, `No live session has the id "${id}". GET /api/agents lists them.`));
+  const gone = from ? undefined : departures.get(id);
+  if (gone) return answer({ status: 200, body: { reason: "gone", state: "gone", waitedMs: 0, agent: gone } });
+  if (!from) return answer(bad(404, `No session has the id "${id}". GET /api/agents lists them.`));
   const parsed = parseStates(q("until") ?? "");
   if ("error" in parsed) return answer(bad(400, parsed.error));
   const timeout = Number(q("timeout") ?? WAIT_DEFAULT_S);
@@ -179,19 +215,55 @@ function wait(url: URL, res: ServerResponse, answer: (r: Reply) => void) {
   if (!Number.isFinite(after)) return answer(bad(400, "after is a time in epoch milliseconds, or now."));
   const started = Date.now();
   let open = true;
-  const finish = (reason: "matched" | "gone" | "timeout", a: ViewAgent | undefined) => {
+  const finish = (reason: "matched" | "gone" | "timeout") => {
     if (!open) return;
     open = false;
     clearTimeout(timer);
     cancel();
-    answer({ status: 200, body: { reason, state: a?.state ?? "ended", waitedMs: Date.now() - started, agent: a ? entryFor(LIVE, a) : null } });
+    const a = listed(id);
+    answer({ status: 200, body: { reason, state: a?.state ?? "gone", waitedMs: Date.now() - started, agent: a ?? null } });
   };
-  const timer = setTimeout(() => finish("timeout", store.view().find((a) => a.id === id)), Math.min(timeout, WAIT_MAX_S) * 1000);
-  const cancel = waiters.add({ id, until: parsed.states, after, from, done: (a) => finish(a ? "matched" : "gone", a) });
+  const timer = setTimeout(() => finish("timeout"), Math.min(timeout, WAIT_MAX_S) * 1000);
+  const cancel = waiters.add({ id, until: parsed.states, after, from, done: (a) => finish(a ? "matched" : "gone") });
   // The caller hung up: forget the wait.
   res.on("close", () => { open = false; clearTimeout(timer); cancel(); });
   // Already there: answer now.
   waiters.settle(store.view());
+}
+
+// POST /api/spawn {name, cwd}: opens a cmux workspace that runs claude, and answers once the session
+// registers. It picks the session id up front, so it waits for that session and no other.
+async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer: (r: Reply) => void) {
+  let body: { name?: unknown; cwd?: unknown; timeout?: unknown };
+  try { body = JSON.parse(await readBody(req)); } catch { return answer(bad(400, `Send JSON: {"name": "...", "cwd": "/path"}.`)); }
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name || name.length > 100 || /[\u0000-\u001f\u007f]/.test(name)) return answer(bad(400, "name is 1 to 100 characters on one line."));
+  const cwd = typeof body.cwd === "string" ? body.cwd.replace(/^~(?=\/|$)/, homedir()) : "";
+  if (!isAbsolute(cwd) || !(await stat(cwd).then((s) => s.isDirectory(), () => false))) return answer(bad(400, `cwd must be an existing folder, as an absolute path or under ~.`));
+  const timeout = Number(url.searchParams.get("timeout") ?? body.timeout ?? SPAWN_DEFAULT_S);
+  if (!(timeout > 0)) return answer(bad(400, "timeout is in seconds and must be more than 0."));
+  const id = randomUUID();
+  // The terminal's shell runs this line, so the name goes in single quotes.
+  const command = `claude --session-id ${id} --name '${name.replace(/'/g, `'\\''`)}'`;
+  let place: { workspace: string; surface: string };
+  try { place = await createWorkspace(name, cwd, command); } catch {
+    return answer(bad(503, "Couldn't open a cmux workspace. Start The AI Crowd from a cmux terminal so it can talk to cmux."));
+  }
+  const started = Date.now();
+  let open = true;
+  const cancel = spawns.add({
+    id, surface: place.surface,
+    done: (a) => { open = false; clearTimeout(timer); answer({ status: 201, body: { waitedMs: Date.now() - started, agent: a } }); },
+  });
+  const timer = setTimeout(() => {
+    open = false;
+    cancel();
+    answer({ status: 504, body: {
+      error: `Claude didn't register within ${timeout} s. Its workspace stays open: look at it for a prompt such as folder trust, or a failed start.`,
+      sessionId: id, workspace: place.workspace, surface: place.surface,
+    } });
+  }, Math.min(timeout, SPAWN_MAX_S) * 1000);
+  res.on("close", () => { if (open) { open = false; clearTimeout(timer); cancel(); } });
 }
 
 // A program on this machine sends Host 127.0.0.1 or localhost. Anything else is a web page that
@@ -257,15 +329,26 @@ createServer(async (req, res) => {
       const header = (h: string) => (typeof req.headers[h] === "string" ? (req.headers[h] as string) : "") || undefined;
       store.applyHook(e, { surface: header("x-cmux-surface"), workspace: header("x-cmux-workspace") });
       res.writeHead(204).end();
-      waiters.settle(store.view());
+      settle();
       broadcast();
+      // A new session: read the registry now rather than in up to 2 s, so a spawn answers sooner.
+      if (e.hook_event_name === "SessionStart") pollRegistry();
       return;
     }
 
-    if (req.method === "GET" && (path === "/api/agents" || path === "/api/wait")) {
+    const last = path.match(/^\/api\/agents\/([^/]+)\/last$/);
+    if (req.method === "GET" && (path === "/api/agents" || path === "/api/wait" || last)) {
       if (!localHost(req)) { res.writeHead(403).end(); return; }
+      if (last?.[1]) return sendJson(res, await lastReply(decodeURIComponent(last[1]), url));
       if (path === "/api/agents") return sendJson(res, await listAgents(url));
       return wait(url, res, (r) => sendJson(res, r));
+    }
+
+    // The one endpoint that changes something outside this server. Browsers send Origin on every POST,
+    // so a request with one is a web page, which may not spawn sessions.
+    if (req.method === "POST" && path === "/api/spawn") {
+      if (!localHost(req) || req.headers.origin) { res.writeHead(403).end(); return; }
+      return spawn(req, url, res, (r) => sendJson(res, r));
     }
 
     if (req.method === "POST" && path.startsWith("/api/")) {

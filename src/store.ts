@@ -8,6 +8,7 @@ import type { Activity, Agent, State, Team, Tier, ViewAgent } from "./types.ts";
 import { describeTool, firstLine, short, type Rec, type Task, type Transcript } from "./transcript.ts";
 import type { RegistryEntry } from "./registry.ts";
 import type { PaneInfo } from "./cmux.ts";
+import type { Usage } from "./usage.ts";
 
 // A Finished session falls asleep 30 minutes after you've seen it,
 export const ASLEEP_AFTER_MS = 30 * 60_000;
@@ -36,7 +37,7 @@ export type Pane = { surface?: string; workspace?: string };
 
 // What another program needs to reach a session, from the registry, ps, and the transcript.
 // name is Claude Code's name for the session, the address other sessions send messages to.
-export type Plumbing = { name?: string; pid?: number; tty?: string; socket?: string; model?: string; branch?: string };
+export type Plumbing = { name?: string; pid?: number; tty?: string; socket?: string; model?: string; branch?: string; usage?: Usage };
 
 type Session = Agent & {
   cwdAbs: string;
@@ -137,9 +138,9 @@ export function createStore(clock: () => number = Date.now) {
 
   // Claude Code names a session once, early on. A name someone picked says better what the session
   // works on now: a renamed cmux workspace (its title differs from the terminal's own title), then /rename.
-  function applyRegistry(entries: { reg: RegistryEntry; tr: Transcript; pane?: PaneInfo; tty?: string }[]) {
+  function applyRegistry(entries: { reg: RegistryEntry; tr: Transcript; pane?: PaneInfo; tty?: string; usage?: Usage }[]) {
     const ids = new Set(entries.map((e) => e.reg.sessionId));
-    for (const { reg, tr, pane, tty } of entries) {
+    for (const { reg, tr, pane, tty, usage } of entries) {
       const s = session(reg.sessionId, reg.cwd);
       s.cwdAbs = reg.cwd;
       s.cwd = tilde(reg.cwd);
@@ -151,7 +152,7 @@ export function createStore(clock: () => number = Date.now) {
       s.touchedAt = tr.promptAt;
       s.about = renamed?.description || undefined;
       s.target = pane;
-      s.plumbing = { name: reg.name || undefined, pid: reg.pid, tty, socket: reg.socket, model: tr.model, branch: tr.branch };
+      s.plumbing = { name: reg.name || undefined, pid: reg.pid, tty, socket: reg.socket, model: tr.model, branch: tr.branch, usage };
       s.awaiting = awaited(tr, reg);
       // Only while the registry says a shell runs, and only shells from this process.
       s.shells = reg.status === "shell"

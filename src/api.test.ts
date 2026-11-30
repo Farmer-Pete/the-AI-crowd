@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createWaiters, findTopic, parseStates, rosterEntry, topicPattern, type RosterAgent } from "./api.ts";
+import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, rosterEntry, topicPattern, type RosterAgent } from "./api.ts";
 import type { State, ViewAgent } from "./types.ts";
 
 const agent = (over: Partial<ViewAgent> = {}): ViewAgent => ({
@@ -8,23 +8,60 @@ const agent = (over: Partial<ViewAgent> = {}): ViewAgent => ({
   since: 0, detail: "", helpers: [], tier: "quiet", activity: "working", label: "Working", detailLabel: "Now", ...over,
 });
 
-test("a roster entry adds how to reach the session, with cmux refs when its pane is known", () => {
+test("a roster entry adds how to reach the session, its usage, and the other tabs in its workspace", () => {
+  const surfaces = [
+    { id: "SF", ref: "surface:7", type: "terminal", title: "claude", url: null },
+    { id: "BR", ref: "surface:8", type: "browser", title: "PR #212", url: "https://github.com/dragos/api/pull/212" },
+  ];
   const target = {
     window: "W", workspace: "WS", surface: "SF", tty: "ttys009", workspaceTitle: "", description: "", surfaceTitle: "",
-    workspaceRef: "workspace:3", surfaceRef: "surface:7",
+    workspaceRef: "workspace:3", surfaceRef: "surface:7", surfaces,
   };
-  const plumbing = { name: "api-1", pid: 4242, tty: "ttys009", socket: "/tmp/cc-socks/4242.sock", model: "claude-opus-5-5", branch: "main" };
+  const usage = { contextTokens: 250_000, contextWindow: 1_000_000, contextPercent: 25, costTodayUsd: 3.21 };
+  const plumbing = { name: "api-1", pid: 4242, tty: "ttys009", socket: "/tmp/cc-socks/4242.sock", model: "claude-opus-5-5", branch: "main", usage };
   const e = rosterEntry(agent(), { pane: {}, target, plumbing, cwd: "/Users/p/api" });
   assert.equal(e.cwd, "/Users/p/api", "the absolute path, not ~/api");
   assert.deepEqual([e.name, e.pid, e.tty, e.socket, e.model, e.branch], ["api-1", 4242, "ttys009", "/tmp/cc-socks/4242.sock", "claude-opus-5-5", "main"]);
-  assert.deepEqual(e.cmux, { window: "W", workspace: "WS", workspaceRef: "workspace:3", surface: "SF", surfaceRef: "surface:7" });
+  assert.deepEqual([e.contextTokens, e.contextWindow, e.contextPercent, e.costTodayUsd], [250_000, 1_000_000, 25, 3.21]);
+  assert.deepEqual(e.cmux, { window: "W", workspace: "WS", workspaceRef: "workspace:3", surface: "SF", surfaceRef: "surface:7", surfaces: [surfaces[1]] });
 });
 
 test("a roster entry falls back to the hook's cmux ids, and to nulls for a demo agent", () => {
   const hooked = rosterEntry(agent(), { pane: { surface: "SF", workspace: "WS" }, plumbing: {}, cwd: "/w" });
-  assert.deepEqual(hooked.cmux, { window: null, workspace: "WS", workspaceRef: null, surface: "SF", surfaceRef: null });
+  assert.deepEqual(hooked.cmux, { window: null, workspace: "WS", workspaceRef: null, surface: "SF", surfaceRef: null, surfaces: [] });
   const demo = rosterEntry(agent({ source: "demo" }), undefined);
-  assert.deepEqual([demo.cwd, demo.pid, demo.socket, demo.cmux], ["~/api", null, null, null]);
+  assert.deepEqual([demo.cwd, demo.pid, demo.socket, demo.cmux, demo.contextPercent, demo.costTodayUsd], ["~/api", null, null, null, null, null]);
+});
+
+test("a session that leaves is listed as gone for 30 minutes, as it last looked", () => {
+  let now = 1000;
+  const departures = createDepartures(() => now, 30 * 60_000);
+  const live = rosterEntry(agent({ id: "s1", detail: "Pushed the fix" }), undefined);
+  departures.observe([live]);
+  assert.deepEqual(departures.list(), []);
+  now = 2000;
+  departures.observe([]);
+  assert.deepEqual([departures.get("s1")?.state, departures.get("s1")?.endedAt, departures.get("s1")?.detail], ["gone", 2000, "Pushed the fix"]);
+  now = 2000 + 30 * 60_000 + 1;
+  departures.observe([]);
+  assert.equal(departures.get("s1"), undefined, "forgotten after 30 minutes");
+  departures.observe([live]);
+  now += 1;
+  departures.observe([]);
+  departures.observe([live]);
+  assert.equal(departures.get("s1"), undefined, "a session that comes back is live again");
+});
+
+test("a spawn answers when the registry lists its session id, or a session in its new terminal", () => {
+  const spawns = createSpawns();
+  const got: string[] = [];
+  const done = (a: RosterAgent) => got.push(a.id);
+  spawns.add({ id: "picked", surface: "SURF-1", done });
+  spawns.add({ id: "other", surface: "SURF-2", done });
+  spawns.settle([entry("picked")]);
+  assert.deepEqual(got, [], "a hook alone, with no registry entry yet, has no socket to give");
+  spawns.settle([entry("picked", { pid: 7 }), entry("renamed", { pid: 8, cmux: { window: null, workspace: null, workspaceRef: null, surface: "surf-2", surfaceRef: null, surfaces: [] } })]);
+  assert.deepEqual(got, ["picked", "renamed"]);
 });
 
 test("states parse from a list, urgent stands for every state that needs you, and a typo is an error", () => {
@@ -36,7 +73,7 @@ test("states parse from a list, urgent stands for every state that needs you, an
   assert.deepEqual([...urgent.states].toSorted(), ["error", "permission", "question", "waiting"]);
   const empty = parseStates("");
   assert.ok("states" in empty && empty.states.size === 0);
-  assert.deepEqual(parseStates("finished"), { error: `Unknown state "finished". Use working, background, permission, question, error, review, idle, waiting, ended, or urgent.` });
+  assert.deepEqual(parseStates("finished"), { error: `Unknown state "finished". Use working, background, permission, question, error, review, idle, waiting, ended, gone, or urgent.` });
 });
 
 const hits = (topic: string, text: string) => text.search(topicPattern(topic)) >= 0;
@@ -51,9 +88,9 @@ test("a topic matches whole tokens in any case, and its characters are literal",
   assert.ok(!hits("a.c", "abc"), "a dot is a dot");
 });
 
-const entry = (id: string, over: Partial<RosterAgent> = {}): RosterAgent => ({
-  ...agent({ id, title: id }), name: null, pid: null, tty: null, socket: null, model: null, branch: null, cmux: null, ...over,
-});
+function entry(id: string, over: Partial<RosterAgent> = {}): RosterAgent {
+  return { ...rosterEntry(agent({ id, title: id }), undefined), ...over };
+}
 
 test("a topic search puts the sessions named for it first, then the most mentions", async () => {
   const mentions: Record<string, number> = { chatty: 9, owner: 1, quiet: 0, late: 2, early: 2 };
