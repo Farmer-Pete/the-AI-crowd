@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULTS } from "./config.ts";
-import { esc, renderChips, renderList } from "./render.ts";
-import type { ViewAgent } from "./types.ts";
+import { esc, renderChips, renderList, renderTodos } from "./render.ts";
+import type { ListedTodo, ViewAgent } from "./types.ts";
 
 const agent = (over: Partial<ViewAgent> = {}): ViewAgent => ({
   id: "s1", source: "live", title: "Retry backoff", project: "api", cwd: "~/api", state: "working",
@@ -42,18 +42,34 @@ test("a manager gets its own section on top, a gold row, and its team line", () 
   assert.ok(html.includes(`<span class="src">mgr</span>`));
 });
 
-const flag = (rank: number, reason: string) => ({ rank, reason, flaggedAt: 0 });
+const flag = (rank: number) => ({ todo: `t${rank}`, rank, reason: "Shown in the to-do list only" });
+const todo = (over: Partial<ListedTodo> = {}): ListedTodo =>
+  ({ id: "t1", text: "Approve the prod deploy", agentId: null, done: false, createdAt: 0, updatedAt: 0, doneAt: null, order: 1, ...over });
 
-test("flagged sessions get their own violet section, with rank and an escaped reason, and a chip", () => {
-  const boss = agent({ id: "boss", manager: true });
-  const html = renderList([boss, agent({ id: "f1", flag: flag(1, `Approve <b>prod</b>`) }), agent({ id: "f2", tier: "urgent", flag: flag(2, "Pick a name") }), agent({ id: "w", tier: "urgent" })], 0);
+test("sessions on the to-do list get a violet section and their #n, but not the todo's text again", () => {
+  const html = renderList([agent({ id: "boss", manager: true }), agent({ id: "f1", flag: flag(1) }), agent({ id: "f2", tier: "urgent", flag: flag(2) }), agent({ id: "w", tier: "urgent" })], 0);
   const at = (s: string) => html.indexOf(s);
-  assert.ok(at(">MANAGER<") < at(">FLAGGED FOR YOU, IN ORDER<") && at(">FLAGGED FOR YOU, IN ORDER<") < at(">NEEDS YOU<"), "between the managers and the urgent desks");
-  assert.equal(html.split("FLAGGED FOR YOU").length, 2, "one heading for all flagged rows, whatever their tier");
+  assert.ok(at(">MANAGER<") < at(">ON YOUR TO-DO LIST<") && at(">ON YOUR TO-DO LIST<") < at(">NEEDS YOU<"), "between the managers and the urgent desks");
+  assert.equal(html.split("ON YOUR TO-DO LIST").length, 2, "one heading for all flagged rows, whatever their tier");
   assert.ok(html.includes(`<tr class="row flagged" data-id="f1">`));
-  assert.ok(html.includes(`<div class="flagline"><span class="rank">#1</span>Approve &lt;b&gt;prod&lt;/b&gt;</div>`));
-  assert.ok(renderChips([agent({ flag: flag(1, "x") }), agent()], DEFAULTS).includes(`<span class="chip flagged"><b>1</b> flagged for you</span>`));
-  assert.ok(!renderChips([agent()], DEFAULTS).includes("flagged"), "no chip when nothing is flagged");
+  assert.ok(html.includes(`<b><span class="rank">#1</span>Retry backoff</b>`));
+  assert.ok(!html.includes("Shown in the to-do list only"));
+});
+
+test("the to-do list shows open todos in order, the latest done ones ticked, and links that jump", () => {
+  const view = [agent({ id: "s1", title: "Docs <rewrite>" })];
+  const html = renderTodos([
+    todo({ text: "Approve <b>prod</b>", agentId: "s1" }), todo({ id: "t2", order: 2, agentId: "left-long-ago" }), todo({ id: "t3", order: 3 }),
+    ...[4, 5, 6, 7].map((n) => todo({ id: `d${n}`, text: `Done ${n}`, done: true, order: null })),
+  ], view);
+  assert.ok(html.includes(`<li class="todo linked" data-id="s1"><span class="rank">#1</span><span class="text">Approve &lt;b&gt;prod&lt;/b&gt;</span><span class="for">→ Docs &lt;rewrite&gt;</span></li>`));
+  assert.ok(html.includes(`<span class="for gone">its session ended</span>`), "no jump to a session that's gone");
+  assert.ok(html.includes(`<li class="todo done"><span class="rank">✓</span><span class="text">Done 4</span></li>`));
+  assert.ok(!html.includes("Done 7"), "only the latest few done");
+  assert.ok(!html.includes("\n"));
+  assert.equal(renderTodos([], view), `<section id="todos" class="todos" hidden></section>`);
+  assert.ok(renderChips([agent()], [todo(), todo({ done: true, order: null })], DEFAULTS).includes(`<span class="chip todo"><b>1</b> to do</span>`));
+  assert.ok(!renderChips([agent()], [], DEFAULTS).includes("to do"), "no chip with nothing to do");
 });
 
 test("ended agents leave the list but helpers show under their parent", () => {

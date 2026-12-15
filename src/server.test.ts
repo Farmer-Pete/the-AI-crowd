@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GoneAgent, RosterAgent } from "./api.ts";
 import type { Turn } from "./transcript.ts";
+import type { ListedTodo } from "./types.ts";
 
 let home = "";
 let base = "";
@@ -93,22 +94,26 @@ before(async () => {
   await session("bystander", process.ppid, join(home, "work", "docs"),
     { name: "docs-1", nameSource: "derived", status: "busy", statusUpdatedAt: Date.now() - 30_000 },
     [{ type: "user", timestamp: at(40), message: { content: "The board says SEG-387 is blocked, but fix the install guide." } }]);
+  await start();
+  // The first registry read runs as the server starts. Wait until it has both sessions.
+  for (let i = 0; i < 50 && (await roster()).length < 2; i++) await pause(100);
+});
 
+// Starts the server on a free port with the throwaway HOME, and waits until it listens.
+async function start() {
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/server.ts"], {
+  const up = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/server.ts"], {
     cwd: new URL("..", import.meta.url),
-    env: { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${bin}:/usr/bin:/bin`, AI_CROWD_PORT: String(port) },
+    env: { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${join(home, "bin")}:/usr/bin:/bin`, AI_CROWD_PORT: String(port) },
     stdio: ["ignore", "pipe", "inherit"],
   });
-  const up = server;
+  server = up;
   await new Promise<void>((resolve, reject) => {
     up.stdout?.on("data", (d: Buffer) => { if (d.toString().includes("basement")) resolve(); });
     up.on("exit", (code) => reject(new Error(`the server exited with ${code}`)));
   });
-  // The first registry read runs as the server starts. Wait until it has both sessions.
-  for (let i = 0; i < 50 && (await roster()).length < 2; i++) await pause(100);
-});
+}
 
 after(async () => {
   server?.kill();
@@ -254,39 +259,56 @@ test("POST /api/spawn says so when claude never registers, and checks what it's 
   assert.equal(await rawStatus("POST", "/api/spawn", { "content-type": "application/json", origin: "https://evil.example" }), 403, "a web page may not spawn");
 });
 
-const flagCall = async (method: string, id: string, body?: object): Promise<{ status: number; body: { error?: string; agent?: RosterAgent | GoneAgent } }> => {
-  const res = await fetch(`${base}/api/agents/${id}/flag`, { method, headers: { "content-type": "application/json" }, body: body && line(body) });
+type TodoReply = { error?: string; todo?: ListedTodo };
+const todoCall = async (method: string, path = "", body?: object): Promise<{ status: number; body: TodoReply }> => {
+  const res = await fetch(`${base}/api/todos${path}`, { method, headers: { "content-type": "application/json" }, body: body && line(body) });
   return { status: res.status, body: await res.json() };
 };
+const todoList = async () => (await getJson<{ todos: ListedTodo[] }>("/api/todos")).body.todos;
 
-test("POST /api/agents/<id>/flag flags a session, ?state=flagged lists it, and DELETE clears it", async () => {
-  const set = await flagCall("POST", "bystander", { rank: 1, reason: "Approve the docs deploy" });
-  assert.equal(set.status, 200, JSON.stringify(set.body));
-  assert.equal(set.body.agent?.flag?.reason, "Approve the docs deploy", "answers with the roster entry");
-  const flaggedAt = set.body.agent?.flag?.flaggedAt;
-  assert.deepEqual((await roster("/api/agents?state=flagged")).map((a) => [a.id, a.flag?.rank]), [["bystander", 1]]);
-  assert.deepEqual((await roster("/api/agents?state=flagged,permission")).map((a) => a.id).toSorted(), ["bystander", "owner"], "flagged adds to the states");
-  const update = await flagCall("POST", "bystander", { rank: 3, reason: "Approve the docs deploy today" });
-  assert.deepEqual(update.body.agent?.flag, { rank: 3, reason: "Approve the docs deploy today", flaggedAt });
+test("a todo linked to a session flags it: ?state=flagged lists it, and ticking it off clears the flag", async () => {
+  const made = await todoCall("POST", "", { text: "Approve the docs deploy", agentId: "bystander" });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.deepEqual([made.body.todo?.order, made.body.todo?.done, made.body.todo?.agentId], [1, false, "bystander"]);
+  const id = made.body.todo?.id ?? "";
+  assert.deepEqual((await roster("/api/agents?state=flagged")).map((a) => [a.id, a.flag]), [["bystander", { todo: id, rank: 1, reason: "Approve the docs deploy" }]]);
   await hook("UserPromptSubmit", "bystander");
-  assert.equal((await findIn("bystander"))?.flag?.rank, 3, "a state change keeps it");
-  const cleared = await flagCall("DELETE", "bystander");
-  assert.deepEqual([cleared.status, cleared.body.agent?.flag], [200, null]);
+  assert.equal((await findIn("bystander"))?.flag?.todo, id, "a state change keeps it");
+  const ticked = await todoCall("POST", `/${id}`, { done: true });
+  assert.deepEqual([ticked.status, ticked.body.todo?.done, ticked.body.todo?.order], [200, true, null]);
   assert.deepEqual(await roster("/api/agents?state=flagged"), []);
-  assert.equal((await flagCall("DELETE", "bystander")).status, 200, "clearing twice is fine");
+  assert.equal((await todoCall("POST", `/${id}`, { done: false })).body.todo?.order, 1, "reopened");
 });
 
-test("a flag request is checked: the session, the body, and who sends it", async () => {
-  assert.equal((await flagCall("POST", "nobody", { rank: 1, reason: "x" })).status, 404);
-  assert.match((await flagCall("POST", "owner", { rank: 0, reason: "x" })).body.error ?? "", /rank is a whole number/);
-  assert.match((await flagCall("POST", "owner", { rank: 1, reason: "a\nb" })).body.error ?? "", /one line/);
-  assert.equal(await rawStatus("POST", "/api/agents/owner/flag", { "content-type": "application/json", origin: base }), 403, "not even this page may flag");
-  assert.equal(await rawStatus("DELETE", "/api/agents/owner/flag", { host: "evil.example" }), 403);
-  assert.equal((await findIn("owner"))?.flag, null);
+test("todos keep an order you can change, and come back in it", async () => {
+  const second = (await todoCall("POST", "", { text: "Renew the staging certificate" })).body.todo;
+  const first = (await todoCall("POST", "", { text: "Answer the payments team", order: 1 })).body.todo;
+  assert.deepEqual((await todoList()).map((t) => [t.text, t.order]), [["Answer the payments team", 1], ["Approve the docs deploy", 2], ["Renew the staging certificate", 3]]);
+  await todoCall("POST", `/${second?.id}`, { order: 1 });
+  assert.deepEqual((await todoList()).map((t) => t.text), ["Renew the staging certificate", "Answer the payments team", "Approve the docs deploy"]);
+  assert.equal((await findIn("bystander"))?.flag?.rank, 3, "the flag's rank is its todo's place");
+  const gone = await todoCall("DELETE", `/${first?.id}`);
+  assert.deepEqual([gone.status, gone.body.todo?.text], [200, "Answer the payments team"]);
+  assert.equal((await todoList()).length, 2);
+});
+
+test("a todo request is checked: the todo, the session, the body, and who sends it", async () => {
+  assert.equal((await todoCall("POST", "/nope", { done: true })).status, 404);
+  assert.equal((await todoCall("DELETE", "/nope")).status, 404);
+  assert.match((await todoCall("POST", "", { text: "x", agentId: "nobody" })).body.error ?? "", /no session has the id "nobody"/);
+  assert.match((await todoCall("POST", "", { text: "a\nb" })).body.error ?? "", /one line/);
+  assert.match((await todoCall("POST", "", { agentId: "owner" })).body.error ?? "", /needs text/);
+  assert.match((await todoCall("POST", "", { text: "x", rank: 1 })).body.error ?? "", /Unknown field "rank"/);
+  const done = (await todoCall("POST", "", { text: "Done already", done: true })).body.todo;
+  assert.match((await todoCall("POST", `/${done?.id}`, { order: 1 })).body.error ?? "", /done todo has no order/);
+  await todoCall("DELETE", `/${done?.id}`);
+  assert.equal(await rawStatus("POST", "/api/todos", { "content-type": "application/json", origin: base }), 403, "not even this page may write");
+  assert.equal(await rawStatus("GET", "/api/todos", { host: "evil.example" }), 403);
+  assert.equal((await todoList()).length, 2, "nothing bad got in");
 });
 
 test("a session that ends is listed as gone, and a wait on it says gone", async () => {
-  await flagCall("POST", "owner", { rank: 1, reason: "Restart it with the new token" });
+  const owners = (await todoCall("POST", "", { text: "Restart it with the new token", agentId: "owner" })).body.todo;
   const waiting = waitFor("agent=owner&until=review&timeout=10");
   await pause(200);
   // Out of the registry too, or the next registry read brings it back.
@@ -300,7 +322,16 @@ test("a session that ends is listed as gone, and a wait on it says gone", async 
   const again = await waitFor("agent=owner&until=review");
   assert.deepEqual([again.status, again.body.reason], [200, "gone"], "a wait on a gone session answers at once");
   assert.equal((await getJson("/api/agents/owner/last")).status, 200, "its last reply is still readable");
-  assert.equal(gone.flag?.reason, "Restart it with the new token", "a flag outlives its session while it's listed as gone");
-  assert.equal((await flagCall("DELETE", "owner")).body.agent?.flag, null);
-  assert.equal((await findIn("owner", "/api/agents?state=gone"))?.flag, null, "and can still be cleared");
+  assert.equal(gone.flag?.reason, "Restart it with the new token", "its todo still flags it while it's listed as gone");
+  await todoCall("POST", `/${owners?.id}`, { done: true });
+  assert.equal((await findIn("owner", "/api/agents?state=gone"))?.flag, null, "and ticking it off clears that");
+});
+
+test("the to-do list and its flags survive a restart", async () => {
+  const saved = await todoList();
+  server?.kill();
+  await start();
+  for (let i = 0; i < 50 && !(await findIn("bystander")); i++) await pause(100);
+  assert.deepEqual(await todoList(), saved);
+  assert.equal((await findIn("bystander"))?.flag?.reason, "Approve the docs deploy");
 });

@@ -1,4 +1,5 @@
 // Settings live in ~/.config/the-ai-crowd/config.json (or $XDG_CONFIG_HOME). You can edit it by hand.
+// The to-do list lives next to it, in todos.json.
 
 import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -6,7 +7,10 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Settings } from "./types.ts";
 
-export const CONFIG_PATH = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "the-ai-crowd", "config.json");
+const DIR = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "the-ai-crowd");
+export const CONFIG_PATH = join(DIR, "config.json");
+// The to-do list a manager keeps for you (see todos.ts).
+export const TODOS_PATH = join(DIR, "todos.json");
 
 export const DEFAULTS: Settings = {
   urgentSound: true,

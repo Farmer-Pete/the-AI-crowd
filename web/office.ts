@@ -3,7 +3,7 @@
 // and hands the _state and _toast signals to window.crowd.patched().
 // The server strips this file's types and serves it as /office.js.
 
-import type { Activity, PageState, Settings, Shortcuts, State, Team, Tier, ViewAgent } from "../src/types.ts";
+import type { Activity, ListedTodo, PageState, Settings, Shortcuts, State, Team, Tier, ViewAgent } from "../src/types.ts";
 
 // ============================================================================
 // State from the server
@@ -11,6 +11,7 @@ import type { Activity, PageState, Settings, Shortcuts, State, Team, Tier, ViewA
 
 let settings: Settings = { muted: false, popBubbles: true, sound: "office", urgentSound: true, reviewSound: false, tabCount: true, hooksDismissed: false };
 let agents: ViewAgent[] = [];               // latest from the server, plus ghosts of sessions that just left
+let todos: ListedTodo[] = [];               // your to-do list, open ones first
 let hooks = false;                          // has the plugin sent any hook event?
 const lastSaid = new Map<string, string>(); // id -> "state|detail" from the previous update
 const pops = new Map<string, number>();     // id -> when its line last changed, for pop-up bubbles
@@ -106,7 +107,7 @@ function lookFor(id: string): Look {
 
 // A manager keeps their own face and hair but always wears the navy blazer with a gold tie.
 const GOLD = "#d4a937";
-// A session a manager flagged for you: violet, so it never reads as a state's red, amber, or green.
+// A session on your to-do list: violet, so it never reads as a state's red, amber, or green.
 const FLAG = "#c77dff";
 function lookOf(a: { id: string; manager?: boolean }): Look {
   const look = lookFor(a.id);
@@ -293,7 +294,7 @@ function teamNames(): string {
 
 // Desk order is stable: first seen, first seated. An agent with a seat number (the demo's)
 // takes its place in seat order instead, so the demo office looks the same every time.
-// byRecent (the cmux Dock): the sessions a manager flagged for you come first, in the server's rank order,
+// byRecent (the cmux Dock): the sessions on your to-do list come first, in the server's (the list's) order,
 // so ⇧⌘E picks the one to act on first. Then your latest interaction; ties keep the stable order.
 // Either way, managers come first: they're pinned to the corner office.
 const seatOrder: string[] = [];
@@ -459,7 +460,7 @@ function drawDesk(c: Ctx, s: Slot, t: number, rowWidth = 0, glyphs = true) {
   if (glyphs && a.state === "error") bubble(c, x + 6, y - 9, ["!"], "#d22");
   // asleep: an empty chair with z's drifting up from it
   if (a.state === "idle") for (let i = 0; i < 2; i++) { const p = (t * 0.5 + i * 0.5) % 1; glyph(c, "z", x + 17 + p * 6, y + 8 - p * 14, `rgba(220,220,255,${1 - p})`); }
-  // flagged: a violet pennant on the desk, its rank drawn on it in the label pass
+  // on your to-do list: a violet pennant on the desk, with its #n drawn on it in the label pass
   if (a.flag && a.state !== "ended") {
     px(c, x + 2, y + 2, 1, 20, "#cfc6aa");
     px(c, x + 3, y + 2, 9, 7, FLAG); px(c, x + 12, y + 2, 1, 3, FLAG); px(c, x + 12, y + 6, 1, 3, FLAG);
@@ -496,8 +497,7 @@ function wrap(c: Ctx, text: string, maxW: number, maxLines = 3) {
 
 // A speech bubble above a desk, in real pixels. Urgent ones are paper white with a red edge;
 // hover ones are a green-on-black thought from the monitor.
-// flagOnly: the bubble is up only because of a flag, so it says just the rank and the reason.
-function speech(c: Ctx, s: Slot, scale: number, alpha = 1, flagOnly = false) {
+function speech(c: Ctx, s: Slot, scale: number, alpha = 1) {
   const a = s.a;
   c.globalAlpha = alpha;
   const urgent = a.tier === "urgent";
@@ -508,9 +508,9 @@ function speech(c: Ctx, s: Slot, scale: number, alpha = 1, flagOnly = false) {
   const shells = a.shells?.length ? wrap(c, `STILL RUNNING: ${a.shells.map((h) => h.label).join(", ")}`, maxW, 2) : [];
   // A manager's bubble also says how the rest of the office is doing.
   const team = a.team ? wrap(c, `TEAM: ${teamLine(a.team)}`, maxW, 3) : [];
-  // A flagged desk leads with its rank and the manager's reason, in violet.
-  const flag = a.flag ? wrap(c, `#${a.flag.rank} ${a.flag.reason}`, maxW, 7) : [];
-  const lines = flagOnly ? flag : [...flag, ...wrap(c, `${label ? label.toUpperCase() + ": " : ""}${a.detail}`, maxW, 4), ...team, ...shells];
+  // A flagged desk leads with its todo, in violet.
+  const flag = a.flag ? wrap(c, `TO DO #${a.flag.rank}: ${a.flag.reason}`, maxW, 4) : [];
+  const lines = [...flag, ...wrap(c, `${label ? label.toUpperCase() + ": " : ""}${a.detail}`, maxW, 4), ...team, ...shells];
   const w = Math.max(...lines.map((l) => c.measureText(l).width)) + 18;
   const h = lines.length * 15 + 11;
   // The box stays centred on its desk, so it never runs into the next one. The tail points
@@ -647,7 +647,8 @@ function mountOffice(host: HTMLElement, scale: number) {
     }
     c.font = `600 ${scale * 4}px "IBM Plex Mono", monospace`; c.fillStyle = "#222";
     for (const s of slots) if (s.a.helpers.length) c.fillText(`×${s.a.helpers.length}`, (s.x + 43) * scale, (s.y - 2) * scale);
-    // Urgent and flagged desks always say what they're asking. Hovering any desk shows its detail line.
+    // Urgent desks always say what they're asking. Hovering any desk shows its detail line.
+    // A flagged desk's todo shows in the to-do list, so its bubble waits for a hover too.
     // A changed line pops up for a few seconds, fading in fast and out slowly.
     if (scale >= 2) {
       const nowMs = Date.now();
@@ -656,14 +657,11 @@ function mountOffice(host: HTMLElement, scale: number) {
         return settings.popBubbles && age < POP_MS ? Math.min(1, age / 200, (POP_MS - age) / 1000) : 0;
       };
       const show = slots
-        .map((s) => {
-          const full = s.a.tier === "urgent" || s.a.id === hoverId ? 1 : popAlpha(s.a.id);
-          return { s, alpha: s.a.flag ? 1 : full, flagOnly: Boolean(s.a.flag) && full === 0 };
-        })
+        .map((s) => ({ s, alpha: s.a.tier === "urgent" || s.a.id === hoverId ? 1 : popAlpha(s.a.id) }))
         .filter((b) => b.s.a.state !== "ended" && b.alpha > 0);
       // The hovered desk's bubble draws last, on top.
       const hovered = (b: { s: Slot }) => Number(b.s.a.id === hoverId);
-      for (const b of show.toSorted((p, q) => hovered(p) - hovered(q))) speech(c, b.s, scale, b.alpha, b.flagOnly);
+      for (const b of show.toSorted((p, q) => hovered(p) - hovered(q))) speech(c, b.s, scale, b.alpha);
     }
     requestAnimationFrame(frame);
   }
@@ -723,6 +721,7 @@ function update(state: PageState) {
     lastSaid.set(a.id, said);
   }
   agents = withGhosts(state.agents);
+  todos = state.todos;
   alertOnChanges();
   syncSettingsForm();
   showHooksBar();
@@ -813,8 +812,8 @@ function alertOnChanges() {
     if (a.tier === "urgent" && settings.urgentSound) ring(a.state);
     if (a.tier === "review" && settings.reviewSound) ring(a.state);
   }
-  // Flagged sessions count too: a manager says you must act on them.
-  const n = agents.filter((a) => (a.tier === "urgent" || a.flag) && a.state !== "ended").length;
+  // Each open todo counts once. An urgent session counts unless a todo already stands for it.
+  const n = agents.filter((a) => a.tier === "urgent" && !a.flag && a.state !== "ended").length + todos.filter((x) => x.order !== null).length;
   const counted = settings.tabCount && n > 0;
   const name = DEMO ? "The AI Crowd (demo)" : "The AI Crowd";
   document.title = counted ? `(${n}) ${name}` : name;
@@ -915,9 +914,9 @@ addEventListener("keydown", (e) => {
     jump(boss.id);
   }
 });
-// A click on a list row jumps to that session and ends any keyboard pick.
+// A click on a list row, or on a todo linked to a session, jumps to that session and ends any keyboard pick.
 document.addEventListener("click", (e) => {
-  const id = targetElement(e)?.closest<HTMLElement>("tr.row[data-id]")?.dataset.id;
+  const id = targetElement(e)?.closest<HTMLElement>("tr.row[data-id], li.todo[data-id]")?.dataset.id;
   if (id === undefined) return;
   select(undefined);
   jump(id);

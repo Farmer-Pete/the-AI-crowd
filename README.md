@@ -18,7 +18,7 @@ It uses no AI and spends no tokens. It reads the files Claude Code already write
 | ![Finished](docs/states/finished.png) | **Finished.** Leaning back with tea until you look at the result. Falls asleep 30 minutes after you look, or after 2 hours if you never do. |
 | ![Finished, with a shell running](docs/states/shell.png) | **Finished, with a shell running.** Gears turn on the monitor while a background shell still runs, such as a dev server or a wait on a deploy. The agent may or may not be waiting on it, so it still counts as Finished. Hover the screen to see what's running. |
 | ![Asleep](docs/states/asleep.png) | **Asleep.** Nothing new for a while. |
-| ![Flagged for you](docs/states/flagged.png) | **Flagged for you.** A manager session decided you, in person, must act on this one. A violet pennant on the desk shows its rank, 1 first, and the bubble says why. The list puts flagged sessions in their own violet section under the managers, in rank order, and the tab title counts them with the urgent ones. The flag stays through state changes until the manager clears it. |
+| ![On your to-do list](docs/states/flagged.png) | **On your to-do list.** A manager session put this one on your to-do list: you, in person, must act on it. A violet pennant on the desk shows its place on the list, and hovering the desk shows the todo. The list of sessions puts these in their own violet section under the managers, in to-do order, each with its `#n`. The todo's text shows once, in the to-do list above the office. |
 | ![Manager](docs/states/manager.png) | **Manager.** A session you named Manager (with `/rename` or by renaming its cmux workspace) gets the corner office, pinned first. It reads the others' results for you, so its monitor shows one dot per session by what it's doing: red blinks for needs you, green for working, amber for waiting on helpers, blue for idle (finished or asleep). Hover the monitor for the names. Press M to jump to it. |
 
 ## Install
@@ -31,7 +31,7 @@ cd the-AI-crowd
 npm start
 ```
 
-Run `npm start` from a cmux terminal so The AI Crowd can switch cmux panes. Then open <http://localhost:4747>, or <http://localhost:4747/demo> to see it with demo agents. To see only some states, add `?only=` with a comma-separated list, such as `/demo?only=review,shells`. Use the state names from `src/types.ts`. `shells` picks the desks with a background shell running, and `flagged` the flagged ones.
+Run `npm start` from a cmux terminal so The AI Crowd can switch cmux panes. Then open <http://localhost:4747>, or <http://localhost:4747/demo> to see it with demo agents. To see only some states, add `?only=` with a comma-separated list, such as `/demo?only=review,shells`. Use the state names from `src/types.ts`. `shells` picks the desks with a background shell running, and `flagged` the ones on your to-do list.
 
 For exact states (permission vs. question, API errors), install the Claude Code plugin. In Claude Code:
 
@@ -50,12 +50,12 @@ In the Dock, ⌥⌘B shows or hides it, and ⇧⌘E focuses it with the top agen
 
 ## For programs: the JSON API
 
-A manager session, or any script on this machine, can read the office as JSON. Every endpoint answers only requests addressed to `localhost` or `127.0.0.1`. All of them only read, except `POST /api/spawn`, which opens a new session, and the flag endpoints, which mark a session for you.
+A manager session, or any script on this machine, can read the office as JSON. Every endpoint answers only requests addressed to `localhost` or `127.0.0.1`. All of them only read, except `POST /api/spawn`, which opens a new session, and the to-do list's `POST` and `DELETE`.
 
 **`GET /api/agents`** lists every session. Each entry has what the page shows (`state`, `tier`, `activity`, `label`, `detail`, `helpers`, `shells`, `since`) plus:
 
 - How to reach it: `name` (the address `SendMessage` takes), `pid`, `tty`, `socket` (its message socket), `cwd` (absolute), `model`, `branch`, and `cmux` (window, workspace, and surface ids, with the `workspace:N` and `surface:N` refs). `cmux.surfaces` lists the other tabs in its workspace, with each browser tab's `url`.
-- Whether a manager flagged it for you: `flag`, with `rank`, `reason`, and `flaggedAt`, or `null`.
+- Whether it's on your to-do list: `flag`, with `todo` (the todo's id), `rank` (its place on the list), and `reason` (its text), or `null`. A session's flag is the first open todo linked to it.
 - How much room it has: `contextTokens` (the prompt size of its latest reply), `contextWindow`, `contextPercent`, and `costTodayUsd`. The cost adds up today's replies, its subagents' included, at API list prices. It's an estimate of what the tokens are worth, not your bill, and it's `null` on a day a model ran that has no known price.
 
 A field is `null` when unknown. A session that ended in the last 30 minutes stays at the end of the list with `state` `gone` and `endedAt`, as it last looked, so you can tell a closed session from one that never existed.
@@ -65,7 +65,7 @@ curl -s localhost:4747/api/agents | jq '.agents[] | {name, state, detail, contex
 curl -s 'localhost:4747/api/agents?state=urgent'            # everyone who needs you
 curl -s 'localhost:4747/api/agents?state=permission,question'
 curl -s 'localhost:4747/api/agents?state=gone'              # closed lately
-curl -s 'localhost:4747/api/agents?state=flagged'           # flagged for you, whatever their state
+curl -s 'localhost:4747/api/agents?state=flagged'           # on your to-do list, whatever their state
 ```
 
 `?topic=` keeps the sessions that mention a ticket key, repo, or PR number, and says where in `topic.in`. A session with the topic in its title, name, branch, or folder comes first, then the most mentions in the recent transcript. The topic matches as a whole token in any case, so `SEG-38` doesn't match `SEG-387`.
@@ -106,12 +106,27 @@ curl -s -X POST localhost:4747/api/spawn -H 'content-type: application/json' \
   -d '{"name": "SEG-400", "cwd": "~/Code/network-config-analysis"}' | jq '{id: .agent.id, name: .agent.name, socket: .agent.socket}'
 ```
 
-**`POST /api/agents/<id>/flag`** flags a session for you: a manager decided you, in person, must act on it, and it can't. The body is JSON with `rank`, a whole number from 1 (first) to 999, and `reason`, one line of at most 120 characters that the page shows. Posting again updates the flag and keeps its `flaggedAt`, so equal ranks stay in the order they were flagged. **`DELETE /api/agents/<id>/flag`** clears it, and clearing one that isn't there is fine. Both answer with the session's roster entry, and work on a session that ended lately too. A flag lasts through every change of state, and goes when it's cleared or when the session drops off the gone list after 30 minutes. Flags live in memory, so a restart of The AI Crowd clears them. A request that carries an `Origin` header gets `403`, so a web page can't flag.
+### The to-do list
+
+A manager session keeps a to-do list for you: what you, in person, must do, in order. The page shows it above the office: open todos numbered in order, then the last 3 done, ticked. A todo can link to a session, which puts that session on your to-do list (its `flag`, above), and a click on the todo jumps to it. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
+
+A todo has `id`, `text` (one line, at most 160 characters), `agentId` (a session id, or `null`), `done`, `order` (its place among the open todos, 1 first, or `null` once done), and `createdAt`, `updatedAt`, and `doneAt` in epoch milliseconds.
+
+| Call | What it does |
+|---|---|
+| `GET /api/todos` | Lists the todos: open ones in order, then done ones, the latest first. |
+| `POST /api/todos` | Adds one from `text`, with `agentId` and `order` if you like. It goes last without an `order`. Answers `201`. |
+| `POST /api/todos/<id>` | Changes any of `text`, `agentId` (`null` unlinks), `order`, and `done`. `done: false` reopens one about where it was. A done todo takes no `order`. |
+| `DELETE /api/todos/<id>` | Removes one. |
+
+Each change answers with the `todo` once it's saved. An unknown field, such as `rank`, is a `400`, and so is an `agentId` that `GET /api/agents` doesn't list.
 
 ```sh
-curl -s -X POST localhost:4747/api/agents/<id>/flag -H 'content-type: application/json' \
-  -d '{"rank": 1, "reason": "Approve the prod deploy in the AWS console"}' | jq .agent.flag
-curl -s -X DELETE localhost:4747/api/agents/<id>/flag | jq .agent.flag   # null
+curl -s -X POST localhost:4747/api/todos -H 'content-type: application/json' \
+  -d '{"text": "Approve the prod deploy in the AWS console", "agentId": "<session id>", "order": 1}' | jq .todo
+curl -s -X POST localhost:4747/api/todos/<todo id> -H 'content-type: application/json' -d '{"order": 2}'
+curl -s -X POST localhost:4747/api/todos/<todo id> -H 'content-type: application/json' -d '{"done": true}'
+curl -s -X DELETE localhost:4747/api/todos/<todo id>
 ```
 
 ## Working on it

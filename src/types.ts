@@ -27,13 +27,19 @@ export type Agent = {
   touchedAt?: number;
   // A session that watches the others for you, named "Manager" by you (see store.ts). Pinned to the top.
   manager?: boolean;
-  // A manager's mark that you, in person, must act on this session (see POST /api/agents/<id>/flag).
+  // You, in person, must act on this session: an open todo is linked to it (see src/todos.ts).
   flag?: Flag;
 };
 
-// rank orders the flags, 1 first. reason is one line on why it needs you. flaggedAt is when it was
-// first flagged: updating a flag keeps it, so equal ranks stay in the order they were flagged.
-export type Flag = { rank: number; reason: string; flaggedAt: number };
+// A session's flag is the first open todo linked to it. todo is that todo's id, rank its place in
+// the list (1 first), and reason its text.
+export type Flag = { todo: string; rank: number; reason: string };
+
+// One thing on your to-do list, kept by a manager session. agentId links it to a session, which makes it
+// that session's flag. The list's order is the array's order. createdAt, updatedAt, and doneAt are epoch ms.
+export type Todo = { id: string; text: string; agentId: string | null; done: boolean; createdAt: number; updatedAt: number; doneAt: number | null };
+// A todo as the API and the page get it: order is its place among the open todos, 1 first, and null once done.
+export type ListedTodo = Todo & { order: number | null };
 
 // What a session is up to, as a manager sees it. A manager reads the results, so Finished and Asleep
 // are both idle: free for new work. needs-you is the urgent tier; helpers is the background state.
@@ -60,4 +66,4 @@ export type Settings = {
 export type Shortcuts = { toggle: string | null; focus: string | null };
 
 // Everything the page's script gets in the _state signal.
-export type PageState = { now: number; agents: ViewAgent[]; settings: Settings; hooks: boolean; shortcuts: Shortcuts };
+export type PageState = { now: number; agents: ViewAgent[]; todos: ListedTodo[]; settings: Settings; hooks: boolean; shortcuts: Shortcuts };

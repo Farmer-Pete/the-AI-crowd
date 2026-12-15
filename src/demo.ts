@@ -3,15 +3,15 @@
 // starts work again, errors happen mid-turn, and asleep agents stay asleep (in real life only
 // a seen agent falls asleep).
 
-import type { Agent, Flag, State } from "./types.ts";
+import type { Agent, ListedTodo, State } from "./types.ts";
 
 type Segment = { state: State; secs: number; detail: string; padMin?: number; helpers?: string[]; shells?: string[] };
 // cast picks the character: the session id seeds the look. The seeds give the demo a cast spread
 // evenly across skin tones and archetypes (found by trying seeds against lookFor in web/office.ts).
-// flag: a manager flagged it for you, whatever state it's in.
+// flag: the manager put it on your to-do list (see demoTodos), whatever state it's in.
 type Script = {
   project: string; title: string; cwd: string; offset: number; cast: number; manager?: boolean;
-  flag?: Omit<Flag, "flaggedAt">; segments: [Segment, ...Segment[]];
+  flag?: { rank: number; reason: string }; segments: [Segment, ...Segment[]];
 };
 
 // The first two desks below the manager stay quiet (one line each, never changing) so a screenshot shows their faces.
@@ -166,8 +166,22 @@ export function demoAgents(now: number, only?: Set<string>): Agent[] {
       helpers: (seg.helpers ?? []).map((label, i) => ({ id: `${id}-h${i}`, label })),
       shells: (seg.shells ?? []).map((label, i) => ({ id: `${id}-s${i}`, label })),
       manager: s.manager,
-      flag: s.flag && { ...s.flag, flaggedAt: BOOT },
+      flag: s.flag && { todo: `todo-${s.project}`, ...s.flag },
       seat,
     };
   });
+}
+
+// The demo's to-do list: one todo per flagged desk, at its rank, then one not tied to a session,
+// and one done. Built from the desks on show, so ?only= keeps the list in step with the office.
+const todo = (id: string, text: string, agentId: string | null, order: number | null): ListedTodo =>
+  ({ id, text, agentId, done: order === null, createdAt: BOOT, updatedAt: BOOT, doneAt: order === null ? BOOT : null, order });
+
+export function demoTodos(agents: Agent[]): ListedTodo[] {
+  const linked = agents.flatMap((a) => (a.flag ? [todo(a.flag.todo, a.flag.reason, a.id, a.flag.rank)] : [])).toSorted((x, y) => (x.order ?? 0) - (y.order ?? 0));
+  return [
+    ...linked,
+    todo("todo-cert", "Renew the staging TLS certificate before Friday", null, (linked.at(-1)?.order ?? 0) + 1),
+    todo("todo-refunds", "Tell the payments team the refund fix ships today", null, null),
+  ];
 }

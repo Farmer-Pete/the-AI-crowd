@@ -1,6 +1,7 @@
 // The AI Crowd: a local dashboard of every Claude Code session on this machine.
 // Serves the page, streams updates to it over SSE in Datastar's event format,
-// takes hook events from the plugin at POST /api/hook, and answers programs under /api (see the README).
+// takes hook events from the plugin at POST /api/hook, and answers programs under /api (see the README),
+// including the to-do list a manager keeps for you.
 // Run: npm start   (Node 26 runs this .ts file directly)
 
 import { randomUUID } from "node:crypto";
@@ -9,17 +10,18 @@ import { readFile, stat } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
-import { createDepartures, createSpawns, createWaiters, findTopic, parseFlag, parseStates, rosterEntry, type GoneAgent, type Listed } from "./api.ts";
-import { CONFIG_PATH, DEFAULTS, applySetting, loadSettings, saveSettings } from "./config.ts";
-import { demoAgents } from "./demo.ts";
+import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, rosterEntry, type GoneAgent, type Listed } from "./api.ts";
+import { CONFIG_PATH, DEFAULTS, TODOS_PATH, applySetting, loadSettings, saveSettings } from "./config.ts";
+import { demoAgents, demoTodos } from "./demo.ts";
 import { createWorkspace, focus, matchPane, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
 import { readRegistry } from "./registry.ts";
 import { readShortcuts } from "./shortcuts.ts";
-import { renderChips, renderList } from "./render.ts";
+import { renderChips, renderList, renderTodos } from "./render.ts";
 import { createStore, type HookEvent, type Store } from "./store.ts";
 import { readLastTurns, readTranscript, searchTranscript, transcriptPath } from "./transcript.ts";
+import { createTodos, parseTodo, type TodoChange } from "./todos.ts";
 import { readUsage } from "./usage.ts";
-import type { PageState, Settings, Shortcuts, ViewAgent } from "./types.ts";
+import type { ListedTodo, PageState, Settings, Shortcuts, ViewAgent } from "./types.ts";
 
 const PORT = Number(process.env.AI_CROWD_PORT ?? 4747);
 const HOST = "127.0.0.1";
@@ -43,7 +45,9 @@ const CSP = [
 ].join("; ");
 
 const settings = loadSettings();
-const store = createStore();
+const todos = createTodos(TODOS_PATH);
+// A session's flag is the first open todo linked to it.
+const store = createStore(Date.now, todos.flagOf);
 // Requests to GET /api/wait and POST /api/spawn, and sessions that ended lately. Hook events settle them
 // at once; registry updates cover sessions without the plugin.
 const waiters = createWaiters();
@@ -52,10 +56,13 @@ const departures = createDepartures();
 
 // Who a page is watching. The live view shows real sessions and saves settings. The /demo page
 // shows only the scripted agents, with its own store (so its own Seen marks) and settings it never saves.
-type View = { demo: boolean; store: Store; settings: Settings; agents: () => ViewAgent[]; hooks: () => boolean };
-const LIVE: View = { demo: false, store, settings, agents: () => store.view(), hooks: store.hooksSeen };
+// todos gets the view's agents, since the demo's to-do list follows its scripted desks.
+type View = { demo: boolean; store: Store; settings: Settings; agents: () => ViewAgent[]; todos: (agents: ViewAgent[]) => ListedTodo[]; hooks: () => boolean };
+const LIVE: View = { demo: false, store, settings, agents: () => store.view(), todos: () => todos.list(), hooks: store.hooksSeen };
 const demoStore = createStore();
-const DEMO: View = { demo: true, store: demoStore, settings: { ...DEFAULTS }, agents: () => demoStore.view(demoAgents(Date.now())), hooks: () => true };
+const DEMO: View = {
+  demo: true, store: demoStore, settings: { ...DEFAULTS }, agents: () => demoStore.view(demoAgents(Date.now())), todos: demoTodos, hooks: () => true,
+};
 // /demo?only=review,shells shows just those states, each desk frozen in one (see demoAgents).
 function viewFor(url: URL): View {
   if (!url.searchParams.has("demo")) return LIVE;
@@ -86,12 +93,10 @@ async function pollRegistry() {
 }
 
 // After anything that may change a session: note who left, then answer the waits and spawns it settles.
-// A flag lasts as long as its session is live or listed as gone.
 function settle() {
   const view = store.view();
   const roster = view.map((a) => entryFor(LIVE, a));
   departures.observe(roster);
-  store.keepFlags((id) => roster.some((a) => a.id === id) || departures.get(id) !== undefined);
   waiters.settle(view);
   spawns.settle(roster);
 }
@@ -107,9 +112,11 @@ const toast = (text: string) => patchSignals({ _toast: JSON.stringify({ text, at
 function frame(v: View): string {
   const now = Date.now();
   const agents = v.agents();
+  const list = v.todos(agents);
   // The page's office canvas reads _state; underscore signals are never sent back to the server.
-  const state: PageState = { now, agents, settings: v.settings, hooks: v.hooks(), shortcuts };
-  return patchElements(renderChips(agents, v.settings)) + patchElements(renderList(agents, now)) + patchSignals({ _state: JSON.stringify(state) });
+  const state: PageState = { now, agents, todos: list, settings: v.settings, hooks: v.hooks(), shortcuts };
+  return patchElements(renderChips(agents, list, v.settings)) + patchElements(renderTodos(list, agents)) + patchElements(renderList(agents, now)) +
+    patchSignals({ _state: JSON.stringify(state) });
 }
 
 function broadcast() {
@@ -163,12 +170,12 @@ type Reply = { status: number; body: unknown };
 const bad = (status: number, error: string): Reply => ({ status, body: { error } });
 
 const entryFor = (v: View, a: ViewAgent) => rosterEntry(a, v.demo ? undefined : store.where(a.id));
-// A session that ended lately, as it last looked, but with its flag as it is now: a manager may clear it after the session left.
-const reflag = (g: GoneAgent): GoneAgent => ({ ...g, flag: store.flagOf(g.id) ?? null });
+// A session that ended lately, as it last looked, but with its flag as it is now: its todo may have changed since.
+const reflag = (g: GoneAgent): GoneAgent => ({ ...g, flag: todos.flagOf(g.id) ?? null });
 const goneAgent = (id: string) => { const g = departures.get(id); return g && reflag(g); };
 
 // GET /api/agents: every session, then the ones that ended lately as gone.
-// ?state= keeps those in the listed states (flagged: those a manager flagged), ?topic= those that mention it.
+// ?state= keeps those in the listed states (flagged: those with an open todo linked), ?topic= those that mention it.
 async function listAgents(url: URL): Promise<Reply> {
   const v = viewFor(url);
   let list: Listed[] = [...v.agents().filter((a) => a.state !== "ended").map((a) => entryFor(v, a)), ...(v.demo ? [] : departures.list().map(reflag))];
@@ -271,21 +278,34 @@ async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer
   res.on("close", () => { if (open) { open = false; clearTimeout(timer); cancel(); } });
 }
 
-// POST /api/agents/<id>/flag {rank, reason}: flags a session for you, or updates its flag. DELETE clears it.
-// A live session or one that ended lately. Answers with the session's roster entry.
-async function flag(req: IncomingMessage, id: string): Promise<Reply> {
-  if (!listed(id)) return bad(404, `No session has the id "${id}". GET /api/agents lists them.`);
-  if (req.method === "DELETE") store.clearFlag(id);
+// The to-do list. POST /api/todos adds one, POST /api/todos/<id> changes one (text, agentId, order, done),
+// and DELETE /api/todos/<id> removes one. Each answers with the todo. GET /api/todos lists them.
+// It answers once the change is on disk.
+async function changeTodo(req: IncomingMessage, id: string | undefined): Promise<Reply> {
+  const old = id === undefined ? undefined : todos.get(id);
+  if (id !== undefined && !old) return bad(404, `No todo has the id "${id}". GET /api/todos lists them.`);
+  let todo: ListedTodo | undefined;
+  if (old && req.method === "DELETE") todo = todos.remove(old.id);
   else {
     let body: unknown;
-    try { body = JSON.parse(await readBody(req)); } catch { return bad(400, `Send JSON: {"rank": 1, "reason": "..."}.`); }
-    const parsed = parseFlag(body);
-    if ("error" in parsed) return bad(400, parsed.error);
-    store.setFlag(id, parsed.rank, parsed.reason);
+    try { body = JSON.parse(await readBody(req)); } catch { return bad(400, `Send JSON, such as {"text": "...", "agentId": "...", "order": 1}.`); }
+    const change = parseTodo(body, !old);
+    if ("error" in change) return bad(400, change.error);
+    const problem = check(change, old);
+    if (problem) return bad(400, problem);
+    todo = old ? todos.update(old.id, change) : todos.add(change);
   }
+  await todos.saved();
   settle();
   broadcast();
-  return { status: 200, body: { agent: listed(id) } };
+  return { status: old ? 200 : 201, body: { todo } };
+}
+
+// What only the server can check: that the session exists, and that a done todo isn't given a place.
+function check(c: TodoChange, old: ListedTodo | undefined): string | undefined {
+  if (c.agentId && !listed(c.agentId)) return `agentId: no session has the id "${c.agentId}". GET /api/agents lists them.`;
+  if (c.order !== undefined && (c.done ?? old?.done)) return `A done todo has no order. Send "done": false with it to reopen it.`;
+  return undefined;
 }
 
 // A program on this machine sends Host 127.0.0.1 or localhost. Anything else is a web page that
@@ -366,11 +386,14 @@ createServer(async (req, res) => {
       return wait(url, res, (r) => sendJson(res, r));
     }
 
-    // Flags change only what this server shows, but they are a manager's word, so a web page may not set them.
-    const flagged = path.match(/^\/api\/agents\/([^/]+)\/flag$/);
-    if (flagged?.[1] && (req.method === "POST" || req.method === "DELETE")) {
-      if (!localHost(req) || req.headers.origin) { res.writeHead(403).end(); return; }
-      return sendJson(res, await flag(req, decodeURIComponent(flagged[1])));
+    // The to-do list. A manager writes it, so a web page, which always sends Origin, may not.
+    const todo = path.match(/^\/api\/todos(?:\/([^/]+))?$/);
+    if (todo) {
+      if (!localHost(req)) { res.writeHead(403).end(); return; }
+      if (req.method === "GET" && !todo[1]) return sendJson(res, { status: 200, body: { now: Date.now(), todos: todos.list() } });
+      const id = todo[1] === undefined ? undefined : decodeURIComponent(todo[1]);
+      if (req.headers.origin || !(req.method === "POST" || (req.method === "DELETE" && id))) { res.writeHead(req.headers.origin ? 403 : 405).end(); return; }
+      return sendJson(res, await changeTodo(req, id));
     }
 
     // The one endpoint that changes something outside this server. Browsers send Origin on every POST,

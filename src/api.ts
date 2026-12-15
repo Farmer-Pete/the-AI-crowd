@@ -1,7 +1,6 @@
 // The JSON API for programs, such as a manager session that watches the others.
 // GET /api/agents lists the sessions with what it takes to reach each one, and can search them by topic.
 // GET /api/wait answers when a session reaches a state. See the README for the parameters.
-// POST and DELETE /api/agents/<id>/flag set and clear a manager's flag (parseFlag checks the body).
 
 import type { PaneInfo, SurfaceInfo } from "./cmux.ts";
 import { URGENT, type Pane, type Plumbing } from "./store.ts";
@@ -25,7 +24,7 @@ type CmuxPlace = {
 
 // One session in the roster: what the page shows, plus how to reach it and how much room it has left.
 // cwd is the absolute path. The rest is null when unknown, as for a demo agent or a session outside cmux.
-// flag is null when no manager flagged it.
+// flag is null when no open todo is linked to it.
 export type RosterAgent = Omit<ViewAgent, "flag"> & {
   flag: Flag | null;
   name: string | null; pid: number | null; tty: string | null; socket: string | null; model: string | null; branch: string | null;
@@ -76,7 +75,7 @@ export function createDepartures(clock: () => number = Date.now, keepMs = 30 * 6
 }
 
 // "permission,question" into a set of states. urgent stands for every state that needs you.
-// With allowFlagged (the roster's filter), flagged picks the sessions a manager flagged, whatever their state.
+// With allowFlagged (the roster's filter), flagged picks the sessions with an open todo linked, whatever their state.
 export function parseStates(list: string, allowFlagged = false): { states: Set<ListedState>; flagged: boolean } | { error: string } {
   const states = new Set<ListedState>();
   let flagged = false;
@@ -90,18 +89,6 @@ export function parseStates(list: string, allowFlagged = false): { states: Set<L
     }
   }
   return { states, flagged };
-}
-
-const RANK_MAX = 999, REASON_MAX = 120;
-
-// The body of POST /api/agents/<id>/flag: a whole-number rank from 1, and a reason on one line.
-export function parseFlag(body: unknown): { rank: number; reason: string } | { error: string } {
-  const b = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-  const rank = b.rank;
-  if (typeof rank !== "number" || !Number.isInteger(rank) || rank < 1 || rank > RANK_MAX) return { error: `rank is a whole number from 1 (first) to ${RANK_MAX}.` };
-  const reason = typeof b.reason === "string" ? b.reason.trim() : "";
-  if (!reason || reason.length > REASON_MAX || /[\u0000-\u001f\u007f]/.test(reason)) return { error: `reason is 1 to ${REASON_MAX} characters on one line.` };
-  return { rank, reason };
 }
 
 // A topic matches as a whole token, in any case: SEG-38 doesn't match SEG-387, and #12 doesn't match #123.

@@ -2,7 +2,8 @@
 // Datastar runs data-* attributes and <script> tags it receives, so every string that came
 // from a transcript or a hook goes through esc(), and only safe ids reach an attribute.
 
-import type { Activity, Settings, Team, ViewAgent } from "./types.ts";
+import { DONE_SHOWN } from "./todos.ts";
+import type { Activity, ListedTodo, Settings, Team, ViewAgent } from "./types.ts";
 
 const TIER_HEADING = { urgent: "NEEDS YOU", review: "TO REVIEW", quiet: "FINE" };
 
@@ -30,8 +31,8 @@ function ago(since: number, now: number): string {
 // The page reads data-id to jump on a click and to mark the row picked with the keyboard.
 const jumpAttr = (id: string) => (SAFE_ID.test(id) ? ` data-id="${id}"` : "");
 
-// A flagged session: its rank and the manager's reason, above the usual detail line.
-const flagLine = (a: ViewAgent) => (a.flag ? `<div class="flagline"><span class="rank">#${a.flag.rank}</span>${esc(a.flag.reason)}</div>` : "");
+// A flagged session's place on your to-do list. The todo's text shows only in the list (renderTodos).
+const rank = (n: number | string) => `<span class="rank">${typeof n === "number" ? `#${n}` : n}</span>`;
 
 function row(a: ViewAgent, now: number): string {
   const detail = `${a.detailLabel ? `<span class="dl ${a.tier}">${a.detailLabel}</span>` : ""}${esc(a.detail)}`;
@@ -40,21 +41,21 @@ function row(a: ViewAgent, now: number): string {
   const helpers = team + sub("helper", a.helpers) + sub("shell", a.shells ?? []);
   return `<tr class="row${a.manager ? " manager" : ""}${a.flag ? " flagged" : ""}"${jumpAttr(a.id)}>` +
     `<td><div class="who"><img class="portrait" data-portrait="${esc(a.id)}" alt=""><div>` +
-    `<small class="proj" title="${esc(a.cwd)}">${esc(a.project)}</small><b${a.about ? ` title="${esc(a.about)}"` : ""}>${esc(a.title)}</b> <span class="src">${a.manager ? "mgr" : a.source}</span></div></div></td>` +
-    `<td>${flagLine(a)}<div class="${a.flag ? "clamp1" : "clamp"}" title="${esc(a.detail)}">${detail}</div></td>` +
+    `<small class="proj" title="${esc(a.cwd)}">${esc(a.project)}</small><b${a.about ? ` title="${esc(a.about)}"` : ""}>${a.flag ? rank(a.flag.rank) : ""}${esc(a.title)}</b> <span class="src">${a.manager ? "mgr" : a.source}</span></div></div></td>` +
+    `<td><div class="clamp" title="${esc(a.detail)}">${detail}</div></td>` +
     `<td><span class="pill ${a.tier}">${esc(a.label)}</span></td>` +
     `<td class="wait${a.tier !== "quiet" ? " long" : ""}">${ago(a.since, now)}</td></tr>${helpers}`;
 }
 
 export function renderList(view: ViewAgent[], now: number): string {
   const rows: string[] = [];
-  // The view puts managers first, then the sessions a manager flagged, by rank. Each gets its own
+  // The view puts managers first, then the sessions on your to-do list, in its order. Each gets its own
   // heading, so their tier never starts a section.
   let lastHeading = "";
   for (const a of view) {
     if (a.state === "ended") continue;
     const kind = a.manager ? "manager" : a.flag ? "flagged" : "";
-    const heading = a.manager ? "MANAGER" : a.flag ? "FLAGGED FOR YOU, IN ORDER" : TIER_HEADING[a.tier];
+    const heading = a.manager ? "MANAGER" : a.flag ? "ON YOUR TO-DO LIST" : TIER_HEADING[a.tier];
     if (heading !== lastHeading) rows.push(`<tr class="tier${kind ? ` ${kind}` : ""}"><td colspan="4">${heading}</td></tr>`);
     lastHeading = heading;
     rows.push(row(a, now));
@@ -63,12 +64,27 @@ export function renderList(view: ViewAgent[], now: number): string {
   return `<div id="list"><table><thead><tr><th>SESSION</th><th>NOW · ASKS · RESULT</th><th>STATE</th><th>WAITING</th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-export function renderChips(view: ViewAgent[], settings: Settings): string {
+// Your to-do list, above the office: open todos in order, then the latest few done, ticked.
+// A todo linked to a session names it, and a click jumps there (the page reads data-id, as on a row).
+export function renderTodos(todos: ListedTodo[], view: ViewAgent[]): string {
+  const open = todos.filter((t) => t.order !== null);
+  const done = todos.filter((t) => t.order === null).slice(0, DONE_SHOWN);
+  if (!open.length && !done.length) return `<section id="todos" class="todos" hidden></section>`;
+  const item = (t: ListedTodo) => {
+    const a = t.agentId ? view.find((x) => x.id === t.agentId && x.state !== "ended") : undefined;
+    const who = a ? `<span class="for">→ ${esc(a.title)}</span>` : t.agentId ? `<span class="for gone">its session ended</span>` : "";
+    return `<li class="todo${t.done ? " done" : ""}${a ? " linked" : ""}"${a ? jumpAttr(a.id) : ""}>${rank(t.order ?? "✓")}<span class="text">${esc(t.text)}</span>${who}</li>`;
+  };
+  return `<section id="todos" class="todos"><h2>YOUR TO-DO LIST <small>from your manager. Click one with a session to jump there.</small></h2>` +
+    `<ol>${[...open, ...done].map(item).join("")}</ol></section>`;
+}
+
+export function renderChips(view: ViewAgent[], todos: ListedTodo[], settings: Settings): string {
   const n = { urgent: 0, review: 0, quiet: 0 };
-  let flagged = 0;
-  for (const a of view) if (a.state !== "ended") { n[a.tier]++; if (a.flag) flagged++; }
+  for (const a of view) if (a.state !== "ended") n[a.tier]++;
+  const open = todos.filter((t) => t.order !== null).length;
   return `<div id="chips" class="chips">` +
-    (flagged ? `<span class="chip flagged"><b>${flagged}</b> flagged for you</span>` : "") +
+    (open ? `<span class="chip todo"><b>${open}</b> to do</span>` : "") +
     `<span class="chip urgent"><b>${n.urgent}</b> need you</span>` +
     `<span class="chip review"><b>${n.review}</b> to review</span>` +
     `<span class="chip quiet"><b>${n.quiet}</b> fine</span>` +
