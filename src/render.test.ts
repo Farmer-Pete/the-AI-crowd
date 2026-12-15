@@ -56,20 +56,23 @@ test("sessions on the to-do list get a violet section and their #n, but not the 
   assert.ok(!html.includes("Shown in the to-do list only"));
 });
 
-test("the to-do list shows open todos in order, the latest done ones ticked, and links that jump", () => {
+test("the to-do list shows open todos in order, the ones just done ticked, and links that jump", () => {
   const view = [agent({ id: "s1", title: "Docs <rewrite>" })];
+  const now = 10 * 60_000;
+  const done = (text: string, doneAt: number | null) => todo({ id: text, text, done: true, order: null, doneAt });
   const html = renderTodos([
     todo({ text: "Approve <b>prod</b>", agentId: "s1" }), todo({ id: "t2", order: 2, agentId: "left-long-ago" }), todo({ id: "t3", order: 3 }),
-    ...[4, 5, 6, 7].map((n) => todo({ id: `d${n}`, text: `Done ${n}`, done: true, order: null })),
-  ], view);
+    done("Just now", now), done("Four minutes ago", now - 4 * 60_000), done("Five minutes ago", now - 5 * 60_000), done("No time", null),
+  ], view, now);
   assert.ok(html.includes(`<li class="todo linked" data-id="s1"><span class="rank">#1</span><span class="text">Approve &lt;b&gt;prod&lt;/b&gt;</span><span class="for">→ Docs &lt;rewrite&gt;</span></li>`));
   assert.ok(html.includes(`<span class="for gone">its session ended</span>`), "no jump to a session that's gone");
-  assert.ok(html.includes(`<li class="todo done"><span class="rank">✓</span><span class="text">Done 4</span></li>`));
-  assert.ok(!html.includes("Done 7"), "only the latest few done");
+  assert.ok(html.includes(`<li class="todo done"><span class="rank">✓</span><span class="text">Just now</span></li>`));
+  assert.ok(html.includes("Four minutes ago"));
+  assert.ok(!html.includes("Five minutes ago") && !html.includes("No time"), "a done todo stops showing 5 minutes after its tick");
   assert.ok(html.includes(`<button type="button" class="todos-toggle" data-act="toggle-todos"><span class="chev">▾</span>YOUR TO-DO LIST<span class="open-count">3 open</span></button>`),
     "the header opens and closes the list, and shows the open count even when it's closed");
   assert.ok(!html.includes("\n"));
-  assert.equal(renderTodos([], view), `<section id="todos" class="todos" hidden></section>`);
+  assert.equal(renderTodos([done("Long ago", 0)], view, now), `<section id="todos" class="todos" hidden></section>`, "nothing open or just done: no list");
   assert.ok(renderChips([agent()], [todo(), todo({ done: true, order: null })], DEFAULTS).includes(`<span class="chip todo"><b>1</b> to do</span>`));
   assert.ok(!renderChips([agent()], [], DEFAULTS).includes("to do"), "no chip with nothing to do");
 });

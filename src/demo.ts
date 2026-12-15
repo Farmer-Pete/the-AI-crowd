@@ -173,15 +173,16 @@ export function demoAgents(now: number, only?: Set<string>): Agent[] {
 }
 
 // The demo's to-do list: one todo per flagged desk, at its rank, then one not tied to a session,
-// and one done. Built from the desks on show, so ?only= keeps the list in step with the office.
-const todo = (id: string, text: string, agentId: string | null, order: number | null): ListedTodo =>
-  ({ id, text, agentId, done: order === null, createdAt: BOOT, updatedAt: BOOT, doneAt: order === null ? BOOT : null, order });
+// and one done a minute ago, so it's always still showing. Built from the desks on show, so ?only=
+// keeps the list in step with the office.
+const todo = (id: string, text: string, agentId: string | null, order: number | null, doneAt: number | null = null): ListedTodo =>
+  ({ id, text, agentId, done: doneAt !== null, createdAt: BOOT, updatedAt: BOOT, doneAt, order });
 
-export function demoTodos(agents: Agent[]): ListedTodo[] {
+export function demoTodos(agents: Agent[], now: number): ListedTodo[] {
   const linked = agents.flatMap((a) => (a.flag ? [todo(a.flag.todo, a.flag.reason, a.id, a.flag.rank)] : [])).toSorted((x, y) => (x.order ?? 0) - (y.order ?? 0));
   return [
     ...linked,
     todo("todo-cert", "Renew the staging TLS certificate before Friday", null, (linked.at(-1)?.order ?? 0) + 1),
-    todo("todo-refunds", "Tell the payments team the refund fix ships today", null, null),
+    todo("todo-refunds", "Tell the payments team the refund fix ships today", null, null, now - 60_000),
   ];
 }

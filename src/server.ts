@@ -57,7 +57,7 @@ const departures = createDepartures();
 // Who a page is watching. The live view shows real sessions and saves settings. The /demo page
 // shows only the scripted agents, with its own store (so its own Seen marks) and settings it never saves.
 // todos gets the view's agents, since the demo's to-do list follows its scripted desks.
-type View = { demo: boolean; store: Store; settings: Settings; agents: () => ViewAgent[]; todos: (agents: ViewAgent[]) => ListedTodo[]; hooks: () => boolean };
+type View = { demo: boolean; store: Store; settings: Settings; agents: () => ViewAgent[]; todos: (agents: ViewAgent[], now: number) => ListedTodo[]; hooks: () => boolean };
 const LIVE: View = { demo: false, store, settings, agents: () => store.view(), todos: () => todos.list(), hooks: store.hooksSeen };
 const demoStore = createStore();
 const DEMO: View = {
@@ -112,10 +112,10 @@ const toast = (text: string) => patchSignals({ _toast: JSON.stringify({ text, at
 function frame(v: View): string {
   const now = Date.now();
   const agents = v.agents();
-  const list = v.todos(agents);
+  const list = v.todos(agents, now);
   // The page's office canvas reads _state; underscore signals are never sent back to the server.
   const state: PageState = { now, agents, todos: list, settings: v.settings, hooks: v.hooks(), shortcuts };
-  return patchElements(renderChips(agents, list, v.settings)) + patchElements(renderTodos(list, agents)) + patchElements(renderList(agents, now)) +
+  return patchElements(renderChips(agents, list, v.settings)) + patchElements(renderTodos(list, agents, now)) + patchElements(renderList(agents, now)) +
     patchSignals({ _state: JSON.stringify(state) });
 }
 

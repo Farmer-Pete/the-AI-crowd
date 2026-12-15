@@ -2,7 +2,7 @@
 // Datastar runs data-* attributes and <script> tags it receives, so every string that came
 // from a transcript or a hook goes through esc(), and only safe ids reach an attribute.
 
-import { DONE_SHOWN } from "./todos.ts";
+import { DONE_SHOWN_MS } from "./todos.ts";
 import type { Activity, ListedTodo, Settings, Team, ViewAgent } from "./types.ts";
 
 const TIER_HEADING = { urgent: "NEEDS YOU", review: "TO REVIEW", quiet: "FINE" };
@@ -64,13 +64,13 @@ export function renderList(view: ViewAgent[], now: number): string {
   return `<div id="list"><table><thead><tr><th>SESSION</th><th>NOW · ASKS · RESULT</th><th>STATE</th><th>WAITING</th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-// Your to-do list, above the office: open todos in order, then the latest few done, ticked.
+// Your to-do list, above the office: open todos in order, then the ones done in the last 5 minutes, ticked.
 // A todo linked to a session names it, and a click jumps there (the page reads data-id, as on a row).
 // The header is a button that opens and closes the list. The page keeps that choice (see office.ts),
 // and the header always shows the open count, so a closed list hides nothing new.
-export function renderTodos(todos: ListedTodo[], view: ViewAgent[]): string {
+export function renderTodos(todos: ListedTodo[], view: ViewAgent[], now: number): string {
   const open = todos.filter((t) => t.order !== null);
-  const done = todos.filter((t) => t.order === null).slice(0, DONE_SHOWN);
+  const done = todos.filter((t) => t.order === null && now - (t.doneAt ?? 0) < DONE_SHOWN_MS);
   if (!open.length && !done.length) return `<section id="todos" class="todos" hidden></section>`;
   const item = (t: ListedTodo) => {
     const a = t.agentId ? view.find((x) => x.id === t.agentId && x.state !== "ended") : undefined;

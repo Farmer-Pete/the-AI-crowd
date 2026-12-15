@@ -9,8 +9,9 @@ import { dirname } from "node:path";
 import type { Flag, ListedTodo, Todo } from "./types.ts";
 
 const TEXT_MAX = 160, ORDER_MAX = 999;
-// The page shows this many of the latest done todos, ticked. The API lists them all.
-export const DONE_SHOWN = 3;
+// The page shows a done todo, ticked, for this long after it's ticked, long enough to see it and catch a
+// mistaken tick, then stops showing it. The record stays: the API lists it, and it can be reopened.
+export const DONE_SHOWN_MS = 5 * 60_000;
 
 // A change from POST /api/todos or POST /api/todos/<id>. Only the fields given change.
 export type TodoChange = { text?: string; agentId?: string | null; order?: number; done?: boolean };
