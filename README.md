@@ -108,7 +108,7 @@ curl -s -X POST localhost:4747/api/spawn -H 'content-type: application/json' \
 
 ### The to-do list
 
-A manager session keeps a to-do list for you: what you, in person, must do, in order. The page shows it above the office: open todos numbered in order, then the last 3 done, ticked. A todo can link to a session, which puts that session on your to-do list (its `flag`, above), and a click on the todo jumps to it. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
+A manager session keeps a to-do list for you: what you, in person, must do, in order. The page shows it above the office: open todos numbered in order, then the last 3 done, ticked. Click its header to close it down to one line, which still shows how many are open. Your browser remembers that, and a new todo changes the count without opening the list. A todo can link to a session, which puts that session on your to-do list (its `flag`, above), and a click on the todo jumps to it. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
 
 A todo has `id`, `text` (one line, at most 160 characters), `agentId` (a session id, or `null`), `done`, `order` (its place among the open todos, 1 first, or `null` once done), and `createdAt`, `updatedAt`, and `doneAt` in epoch milliseconds.
 

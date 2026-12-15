@@ -850,8 +850,20 @@ document.addEventListener("click", async (e) => {
   if (act === "settings") dlg.showModal();
   if (act === "close-settings") dlg.close();
   if (act === "dismiss-hooks") post("/api/settings/hooksDismissed/true");
+  if (act === "toggle-todos") setTodosClosed(!document.body.classList.contains("todos-closed"));
   if (act === "test-sound") { await unlockAudio(); ring(button?.dataset.state ?? ""); }
 });
+
+// The to-do list's open or closed state is this browser's own choice, kept in localStorage. It lives as a
+// class on <body>, which the server's patches never replace, so a new todo never reopens the list.
+// Its header count still changes. Storage can throw (a private window), so the class works without it.
+const TODOS_CLOSED_KEY = "the-ai-crowd.todos-closed";
+function setTodosClosed(closed: boolean) {
+  document.body.classList.toggle("todos-closed", closed);
+  try { localStorage.setItem(TODOS_CLOSED_KEY, closed ? "1" : "0"); } catch { /* not saved; this page still remembers */ }
+  decorateList();
+}
+try { document.body.classList.toggle("todos-closed", localStorage.getItem(TODOS_CLOSED_KEY) === "1"); } catch { /* starts open */ }
 
 // The server renders <img data-portrait="id">; the browser draws the face. Datastar morphs the
 // list every second, so a MutationObserver redraws faces and re-marks the picked row before paint.
@@ -864,6 +876,9 @@ function decorateList() {
     const on = picked?.kind === "row" && r.dataset.id === picked.id;
     if (r.classList.contains("selected") !== on) r.classList.toggle("selected", on);
   });
+  const expanded = String(!document.body.classList.contains("todos-closed"));
+  const toggle = document.querySelector(".todos-toggle");
+  if (toggle && toggle.getAttribute("aria-expanded") !== expanded) toggle.setAttribute("aria-expanded", expanded);
 }
 new MutationObserver(decorateList).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "data-portrait", "class"] });
 

@@ -66,6 +66,8 @@ test("the to-do list shows open todos in order, the latest done ones ticked, and
   assert.ok(html.includes(`<span class="for gone">its session ended</span>`), "no jump to a session that's gone");
   assert.ok(html.includes(`<li class="todo done"><span class="rank">✓</span><span class="text">Done 4</span></li>`));
   assert.ok(!html.includes("Done 7"), "only the latest few done");
+  assert.ok(html.includes(`<button type="button" class="todos-toggle" data-act="toggle-todos"><span class="chev">▾</span>YOUR TO-DO LIST<span class="open-count">3 open</span></button>`),
+    "the header opens and closes the list, and shows the open count even when it's closed");
   assert.ok(!html.includes("\n"));
   assert.equal(renderTodos([], view), `<section id="todos" class="todos" hidden></section>`);
   assert.ok(renderChips([agent()], [todo(), todo({ done: true, order: null })], DEFAULTS).includes(`<span class="chip todo"><b>1</b> to do</span>`));

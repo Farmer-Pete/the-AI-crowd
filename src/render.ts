@@ -66,6 +66,8 @@ export function renderList(view: ViewAgent[], now: number): string {
 
 // Your to-do list, above the office: open todos in order, then the latest few done, ticked.
 // A todo linked to a session names it, and a click jumps there (the page reads data-id, as on a row).
+// The header is a button that opens and closes the list. The page keeps that choice (see office.ts),
+// and the header always shows the open count, so a closed list hides nothing new.
 export function renderTodos(todos: ListedTodo[], view: ViewAgent[]): string {
   const open = todos.filter((t) => t.order !== null);
   const done = todos.filter((t) => t.order === null).slice(0, DONE_SHOWN);
@@ -75,7 +77,9 @@ export function renderTodos(todos: ListedTodo[], view: ViewAgent[]): string {
     const who = a ? `<span class="for">→ ${esc(a.title)}</span>` : t.agentId ? `<span class="for gone">its session ended</span>` : "";
     return `<li class="todo${t.done ? " done" : ""}${a ? " linked" : ""}"${a ? jumpAttr(a.id) : ""}>${rank(t.order ?? "✓")}<span class="text">${esc(t.text)}</span>${who}</li>`;
   };
-  return `<section id="todos" class="todos"><h2>YOUR TO-DO LIST <small>from your manager. Click one with a session to jump there.</small></h2>` +
+  return `<section id="todos" class="todos"><h2><button type="button" class="todos-toggle" data-act="toggle-todos">` +
+    `<span class="chev">▾</span>YOUR TO-DO LIST<span class="open-count">${open.length} open</span></button>` +
+    `<small>from your manager. Click one with a session to jump there.</small></h2>` +
     `<ol>${[...open, ...done].map(item).join("")}</ol></section>`;
 }
 
