@@ -27,7 +27,13 @@ export type Agent = {
   touchedAt?: number;
   // A session that watches the others for you, named "Manager" by you (see store.ts). Pinned to the top.
   manager?: boolean;
+  // A manager's mark that you, in person, must act on this session (see POST /api/agents/<id>/flag).
+  flag?: Flag;
 };
+
+// rank orders the flags, 1 first. reason is one line on why it needs you. flaggedAt is when it was
+// first flagged: updating a flag keeps it, so equal ranks stay in the order they were flagged.
+export type Flag = { rank: number; reason: string; flaggedAt: number };
 
 // What a session is up to, as a manager sees it. A manager reads the results, so Finished and Asleep
 // are both idle: free for new work. needs-you is the urgent tier; helpers is the background state.

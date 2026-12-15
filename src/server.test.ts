@@ -254,7 +254,39 @@ test("POST /api/spawn says so when claude never registers, and checks what it's 
   assert.equal(await rawStatus("POST", "/api/spawn", { "content-type": "application/json", origin: "https://evil.example" }), 403, "a web page may not spawn");
 });
 
+const flagCall = async (method: string, id: string, body?: object): Promise<{ status: number; body: { error?: string; agent?: RosterAgent | GoneAgent } }> => {
+  const res = await fetch(`${base}/api/agents/${id}/flag`, { method, headers: { "content-type": "application/json" }, body: body && line(body) });
+  return { status: res.status, body: await res.json() };
+};
+
+test("POST /api/agents/<id>/flag flags a session, ?state=flagged lists it, and DELETE clears it", async () => {
+  const set = await flagCall("POST", "bystander", { rank: 1, reason: "Approve the docs deploy" });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.equal(set.body.agent?.flag?.reason, "Approve the docs deploy", "answers with the roster entry");
+  const flaggedAt = set.body.agent?.flag?.flaggedAt;
+  assert.deepEqual((await roster("/api/agents?state=flagged")).map((a) => [a.id, a.flag?.rank]), [["bystander", 1]]);
+  assert.deepEqual((await roster("/api/agents?state=flagged,permission")).map((a) => a.id).toSorted(), ["bystander", "owner"], "flagged adds to the states");
+  const update = await flagCall("POST", "bystander", { rank: 3, reason: "Approve the docs deploy today" });
+  assert.deepEqual(update.body.agent?.flag, { rank: 3, reason: "Approve the docs deploy today", flaggedAt });
+  await hook("UserPromptSubmit", "bystander");
+  assert.equal((await findIn("bystander"))?.flag?.rank, 3, "a state change keeps it");
+  const cleared = await flagCall("DELETE", "bystander");
+  assert.deepEqual([cleared.status, cleared.body.agent?.flag], [200, null]);
+  assert.deepEqual(await roster("/api/agents?state=flagged"), []);
+  assert.equal((await flagCall("DELETE", "bystander")).status, 200, "clearing twice is fine");
+});
+
+test("a flag request is checked: the session, the body, and who sends it", async () => {
+  assert.equal((await flagCall("POST", "nobody", { rank: 1, reason: "x" })).status, 404);
+  assert.match((await flagCall("POST", "owner", { rank: 0, reason: "x" })).body.error ?? "", /rank is a whole number/);
+  assert.match((await flagCall("POST", "owner", { rank: 1, reason: "a\nb" })).body.error ?? "", /one line/);
+  assert.equal(await rawStatus("POST", "/api/agents/owner/flag", { "content-type": "application/json", origin: base }), 403, "not even this page may flag");
+  assert.equal(await rawStatus("DELETE", "/api/agents/owner/flag", { host: "evil.example" }), 403);
+  assert.equal((await findIn("owner"))?.flag, null);
+});
+
 test("a session that ends is listed as gone, and a wait on it says gone", async () => {
+  await flagCall("POST", "owner", { rank: 1, reason: "Restart it with the new token" });
   const waiting = waitFor("agent=owner&until=review&timeout=10");
   await pause(200);
   // Out of the registry too, or the next registry read brings it back.
@@ -268,4 +300,7 @@ test("a session that ends is listed as gone, and a wait on it says gone", async 
   const again = await waitFor("agent=owner&until=review");
   assert.deepEqual([again.status, again.body.reason], [200, "gone"], "a wait on a gone session answers at once");
   assert.equal((await getJson("/api/agents/owner/last")).status, 200, "its last reply is still readable");
+  assert.equal(gone.flag?.reason, "Restart it with the new token", "a flag outlives its session while it's listed as gone");
+  assert.equal((await flagCall("DELETE", "owner")).body.agent?.flag, null);
+  assert.equal((await findIn("owner", "/api/agents?state=gone"))?.flag, null, "and can still be cleared");
 });

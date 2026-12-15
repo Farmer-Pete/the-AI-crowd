@@ -9,7 +9,7 @@ import { readFile, stat } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
-import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, rosterEntry, type Listed } from "./api.ts";
+import { createDepartures, createSpawns, createWaiters, findTopic, parseFlag, parseStates, rosterEntry, type GoneAgent, type Listed } from "./api.ts";
 import { CONFIG_PATH, DEFAULTS, applySetting, loadSettings, saveSettings } from "./config.ts";
 import { demoAgents } from "./demo.ts";
 import { createWorkspace, focus, matchPane, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
@@ -86,10 +86,12 @@ async function pollRegistry() {
 }
 
 // After anything that may change a session: note who left, then answer the waits and spawns it settles.
+// A flag lasts as long as its session is live or listed as gone.
 function settle() {
   const view = store.view();
   const roster = view.map((a) => entryFor(LIVE, a));
   departures.observe(roster);
+  store.keepFlags((id) => roster.some((a) => a.id === id) || departures.get(id) !== undefined);
   waiters.settle(view);
   spawns.settle(roster);
 }
@@ -161,17 +163,20 @@ type Reply = { status: number; body: unknown };
 const bad = (status: number, error: string): Reply => ({ status, body: { error } });
 
 const entryFor = (v: View, a: ViewAgent) => rosterEntry(a, v.demo ? undefined : store.where(a.id));
+// A session that ended lately, as it last looked, but with its flag as it is now: a manager may clear it after the session left.
+const reflag = (g: GoneAgent): GoneAgent => ({ ...g, flag: store.flagOf(g.id) ?? null });
+const goneAgent = (id: string) => { const g = departures.get(id); return g && reflag(g); };
 
 // GET /api/agents: every session, then the ones that ended lately as gone.
-// ?state= keeps those in the listed states, ?topic= those that mention it.
+// ?state= keeps those in the listed states (flagged: those a manager flagged), ?topic= those that mention it.
 async function listAgents(url: URL): Promise<Reply> {
   const v = viewFor(url);
-  let list: Listed[] = [...v.agents().filter((a) => a.state !== "ended").map((a) => entryFor(v, a)), ...(v.demo ? [] : departures.list())];
+  let list: Listed[] = [...v.agents().filter((a) => a.state !== "ended").map((a) => entryFor(v, a)), ...(v.demo ? [] : departures.list().map(reflag))];
   const states = url.searchParams.get("state");
   if (states !== null) {
-    const parsed = parseStates(states);
+    const parsed = parseStates(states, true);
     if ("error" in parsed) return bad(400, parsed.error);
-    list = list.filter((a) => parsed.states.has(a.state));
+    list = list.filter((a) => parsed.states.has(a.state) || (parsed.flagged && a.flag !== null));
   }
   const topic = url.searchParams.get("topic")?.trim();
   if (topic) {
@@ -183,7 +188,7 @@ async function listAgents(url: URL): Promise<Reply> {
 // A live session, or one that ended lately.
 const listed = (id: string): Listed | undefined => {
   const a = store.view().find((x) => x.id === id);
-  return a ? entryFor(LIVE, a) : departures.get(id);
+  return a ? entryFor(LIVE, a) : goneAgent(id);
 };
 
 // GET /api/agents/<id>/last?turns=N: the last N exchanges from the transcript, each prompt and the reply to it.
@@ -203,7 +208,7 @@ function wait(url: URL, res: ServerResponse, answer: (r: Reply) => void) {
   const q = (k: string) => url.searchParams.get(k);
   const id = q("agent") ?? "";
   const from = store.view().find((a) => a.id === id);
-  const gone = from ? undefined : departures.get(id);
+  const gone = from ? undefined : goneAgent(id);
   if (gone) return answer({ status: 200, body: { reason: "gone", state: "gone", waitedMs: 0, agent: gone } });
   if (!from) return answer(bad(404, `No session has the id "${id}". GET /api/agents lists them.`));
   const parsed = parseStates(q("until") ?? "");
@@ -264,6 +269,23 @@ async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer
     } });
   }, Math.min(timeout, SPAWN_MAX_S) * 1000);
   res.on("close", () => { if (open) { open = false; clearTimeout(timer); cancel(); } });
+}
+
+// POST /api/agents/<id>/flag {rank, reason}: flags a session for you, or updates its flag. DELETE clears it.
+// A live session or one that ended lately. Answers with the session's roster entry.
+async function flag(req: IncomingMessage, id: string): Promise<Reply> {
+  if (!listed(id)) return bad(404, `No session has the id "${id}". GET /api/agents lists them.`);
+  if (req.method === "DELETE") store.clearFlag(id);
+  else {
+    let body: unknown;
+    try { body = JSON.parse(await readBody(req)); } catch { return bad(400, `Send JSON: {"rank": 1, "reason": "..."}.`); }
+    const parsed = parseFlag(body);
+    if ("error" in parsed) return bad(400, parsed.error);
+    store.setFlag(id, parsed.rank, parsed.reason);
+  }
+  settle();
+  broadcast();
+  return { status: 200, body: { agent: listed(id) } };
 }
 
 // A program on this machine sends Host 127.0.0.1 or localhost. Anything else is a web page that
@@ -342,6 +364,13 @@ createServer(async (req, res) => {
       if (last?.[1]) return sendJson(res, await lastReply(decodeURIComponent(last[1]), url));
       if (path === "/api/agents") return sendJson(res, await listAgents(url));
       return wait(url, res, (r) => sendJson(res, r));
+    }
+
+    // Flags change only what this server shows, but they are a manager's word, so a web page may not set them.
+    const flagged = path.match(/^\/api\/agents\/([^/]+)\/flag$/);
+    if (flagged?.[1] && (req.method === "POST" || req.method === "DELETE")) {
+      if (!localHost(req) || req.headers.origin) { res.writeHead(403).end(); return; }
+      return sendJson(res, await flag(req, decodeURIComponent(flagged[1])));
     }
 
     // The one endpoint that changes something outside this server. Browsers send Origin on every POST,

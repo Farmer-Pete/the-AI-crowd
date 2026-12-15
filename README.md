@@ -18,6 +18,7 @@ It uses no AI and spends no tokens. It reads the files Claude Code already write
 | ![Finished](docs/states/finished.png) | **Finished.** Leaning back with tea until you look at the result. Falls asleep 30 minutes after you look, or after 2 hours if you never do. |
 | ![Finished, with a shell running](docs/states/shell.png) | **Finished, with a shell running.** Gears turn on the monitor while a background shell still runs, such as a dev server or a wait on a deploy. The agent may or may not be waiting on it, so it still counts as Finished. Hover the screen to see what's running. |
 | ![Asleep](docs/states/asleep.png) | **Asleep.** Nothing new for a while. |
+| ![Flagged for you](docs/states/flagged.png) | **Flagged for you.** A manager session decided you, in person, must act on this one. A violet pennant on the desk shows its rank, 1 first, and the bubble says why. The list puts flagged sessions in their own violet section under the managers, in rank order, and the tab title counts them with the urgent ones. The flag stays through state changes until the manager clears it. |
 | ![Manager](docs/states/manager.png) | **Manager.** A session you named Manager (with `/rename` or by renaming its cmux workspace) gets the corner office, pinned first. It reads the others' results for you, so its monitor shows one dot per session by what it's doing: red blinks for needs you, green for working, amber for waiting on helpers, blue for idle (finished or asleep). Hover the monitor for the names. Press M to jump to it. |
 
 ## Install
@@ -30,7 +31,7 @@ cd the-AI-crowd
 npm start
 ```
 
-Run `npm start` from a cmux terminal so The AI Crowd can switch cmux panes. Then open <http://localhost:4747>, or <http://localhost:4747/demo> to see it with demo agents. To see only some states, add `?only=` with a comma-separated list, such as `/demo?only=review,shells`. Use the state names from `src/types.ts`. `shells` picks the desks with a background shell running.
+Run `npm start` from a cmux terminal so The AI Crowd can switch cmux panes. Then open <http://localhost:4747>, or <http://localhost:4747/demo> to see it with demo agents. To see only some states, add `?only=` with a comma-separated list, such as `/demo?only=review,shells`. Use the state names from `src/types.ts`. `shells` picks the desks with a background shell running, and `flagged` the flagged ones.
 
 For exact states (permission vs. question, API errors), install the Claude Code plugin. In Claude Code:
 
@@ -49,11 +50,12 @@ In the Dock, ⌥⌘B shows or hides it, and ⇧⌘E focuses it with the top agen
 
 ## For programs: the JSON API
 
-A manager session, or any script on this machine, can read the office as JSON. Every endpoint answers only requests addressed to `localhost` or `127.0.0.1`. All of them only read, except `POST /api/spawn`, which opens a new session.
+A manager session, or any script on this machine, can read the office as JSON. Every endpoint answers only requests addressed to `localhost` or `127.0.0.1`. All of them only read, except `POST /api/spawn`, which opens a new session, and the flag endpoints, which mark a session for you.
 
 **`GET /api/agents`** lists every session. Each entry has what the page shows (`state`, `tier`, `activity`, `label`, `detail`, `helpers`, `shells`, `since`) plus:
 
 - How to reach it: `name` (the address `SendMessage` takes), `pid`, `tty`, `socket` (its message socket), `cwd` (absolute), `model`, `branch`, and `cmux` (window, workspace, and surface ids, with the `workspace:N` and `surface:N` refs). `cmux.surfaces` lists the other tabs in its workspace, with each browser tab's `url`.
+- Whether a manager flagged it for you: `flag`, with `rank`, `reason`, and `flaggedAt`, or `null`.
 - How much room it has: `contextTokens` (the prompt size of its latest reply), `contextWindow`, `contextPercent`, and `costTodayUsd`. The cost adds up today's replies, its subagents' included, at API list prices. It's an estimate of what the tokens are worth, not your bill, and it's `null` on a day a model ran that has no known price.
 
 A field is `null` when unknown. A session that ended in the last 30 minutes stays at the end of the list with `state` `gone` and `endedAt`, as it last looked, so you can tell a closed session from one that never existed.
@@ -63,6 +65,7 @@ curl -s localhost:4747/api/agents | jq '.agents[] | {name, state, detail, contex
 curl -s 'localhost:4747/api/agents?state=urgent'            # everyone who needs you
 curl -s 'localhost:4747/api/agents?state=permission,question'
 curl -s 'localhost:4747/api/agents?state=gone'              # closed lately
+curl -s 'localhost:4747/api/agents?state=flagged'           # flagged for you, whatever their state
 ```
 
 `?topic=` keeps the sessions that mention a ticket key, repo, or PR number, and says where in `topic.in`. A session with the topic in its title, name, branch, or folder comes first, then the most mentions in the recent transcript. The topic matches as a whole token in any case, so `SEG-38` doesn't match `SEG-387`.
@@ -101,6 +104,14 @@ In Claude Code, run that curl as a background shell. It exits when the session f
 ```sh
 curl -s -X POST localhost:4747/api/spawn -H 'content-type: application/json' \
   -d '{"name": "SEG-400", "cwd": "~/Code/network-config-analysis"}' | jq '{id: .agent.id, name: .agent.name, socket: .agent.socket}'
+```
+
+**`POST /api/agents/<id>/flag`** flags a session for you: a manager decided you, in person, must act on it, and it can't. The body is JSON with `rank`, a whole number from 1 (first) to 999, and `reason`, one line of at most 120 characters that the page shows. Posting again updates the flag and keeps its `flaggedAt`, so equal ranks stay in the order they were flagged. **`DELETE /api/agents/<id>/flag`** clears it, and clearing one that isn't there is fine. Both answer with the session's roster entry, and work on a session that ended lately too. A flag lasts through every change of state, and goes when it's cleared or when the session drops off the gone list after 30 minutes. Flags live in memory, so a restart of The AI Crowd clears them. A request that carries an `Origin` header gets `403`, so a web page can't flag.
+
+```sh
+curl -s -X POST localhost:4747/api/agents/<id>/flag -H 'content-type: application/json' \
+  -d '{"rank": 1, "reason": "Approve the prod deploy in the AWS console"}' | jq .agent.flag
+curl -s -X DELETE localhost:4747/api/agents/<id>/flag | jq .agent.flag   # null
 ```
 
 ## Working on it

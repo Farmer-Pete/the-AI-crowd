@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, rosterEntry, topicPattern, type RosterAgent } from "./api.ts";
+import { createDepartures, createSpawns, createWaiters, findTopic, parseFlag, parseStates, rosterEntry, topicPattern, type RosterAgent } from "./api.ts";
 import type { State, ViewAgent } from "./types.ts";
 
 const agent = (over: Partial<ViewAgent> = {}): ViewAgent => ({
@@ -74,6 +74,23 @@ test("states parse from a list, urgent stands for every state that needs you, an
   const empty = parseStates("");
   assert.ok("states" in empty && empty.states.size === 0);
   assert.deepEqual(parseStates("finished"), { error: `Unknown state "finished". Use working, background, permission, question, error, review, idle, waiting, ended, gone, or urgent.` });
+});
+
+test("flagged is a filter for the roster only, alongside states", () => {
+  const both = parseStates("flagged,permission", true);
+  assert.ok("states" in both);
+  assert.deepEqual([[...both.states], both.flagged], [["permission"], true]);
+  assert.deepEqual(parseStates("flagged"), { error: `Unknown state "flagged". Use working, background, permission, question, error, review, idle, waiting, ended, gone, or urgent.` }, "a wait can't wait for a flag");
+  const typo = parseStates("done", true);
+  assert.match("error" in typo ? typo.error : "", /gone, urgent, or flagged\.$/, "the roster's error names flagged");
+});
+
+test("a flag needs a whole-number rank from 1 and a one-line reason", () => {
+  assert.deepEqual(parseFlag({ rank: 2, reason: "  Approve the prod deploy  " }), { rank: 2, reason: "Approve the prod deploy" });
+  for (const rank of [0, 1.5, "1", null, 1000]) assert.ok("error" in parseFlag({ rank, reason: "x" }), `rank ${String(rank)}`);
+  for (const reason of ["", "   ", "two\nlines", "x".repeat(121), 5]) assert.ok("error" in parseFlag({ rank: 1, reason }), `reason ${JSON.stringify(reason)}`);
+  assert.ok("error" in parseFlag(null));
+  assert.equal(rosterEntry(agent(), undefined).flag, null, "no flag reads as null in the roster");
 });
 
 const hits = (topic: string, text: string) => text.search(topicPattern(topic)) >= 0;

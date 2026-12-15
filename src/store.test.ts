@@ -274,11 +274,17 @@ test("an AI title or a word that only contains manager doesn't make a manager", 
   assert.equal(one()?.manager, false, "a workspace that only mirrors the terminal title");
 });
 
-test("a manager is pinned first and counts the rest of the office by activity", () => {
-  let now = 0;
-  const store = createStore(() => now);
+// A store on a clock the test sets, and a registry entry for one of several sessions.
+function office() {
+  const clock = { now: 0 };
+  const store = createStore(() => clock.now);
   const entry = (sessionId: string, status: string, extra: Partial<RegistryEntry> = {}) =>
-    ({ reg: reg(status, { sessionId, statusUpdatedAt: now, ...extra }), tr: { title: "", lastText: "" } });
+    ({ reg: reg(status, { sessionId, statusUpdatedAt: clock.now, ...extra }), tr: { title: "", lastText: "" } });
+  return { store, entry, clock };
+}
+
+test("a manager is pinned first and counts the rest of the office by activity", () => {
+  const { store, entry } = office();
   store.applyRegistry([
     entry("asker", "waiting"),
     entry("done", "idle"),
@@ -289,6 +295,27 @@ test("a manager is pinned first and counts the rest of the office by activity", 
   assert.deepEqual(view.map((a) => a.id), ["boss", "asker", "done", "worker"]);
   assert.deepEqual(view[0]?.team, { "needs-you": 1, working: 1, helpers: 0, idle: 1 });
   assert.equal(view[1]?.team, undefined, "only managers get the team count");
+});
+
+test("flagged sessions sit under the managers, by rank, and keep their flag through state changes", () => {
+  const { store, entry, clock } = office();
+  const all = [entry("asker", "waiting"), entry("second", "idle"), entry("boss", "busy", { name: "Manager", userNamed: true }), entry("first", "busy"), entry("tie", "idle")];
+  store.applyRegistry(all);
+  store.setFlag("second", 2, "Review the migration");
+  clock.now = 10;
+  store.setFlag("tie", 2, "Pick a name");
+  store.setFlag("first", 1, "Approve the deploy");
+  assert.deepEqual(store.view().map((a) => a.id), ["boss", "first", "second", "tie", "asker"], "equal ranks keep the order they were flagged in");
+  clock.now = 20;
+  store.setFlag("second", 2, "Review the migration, then merge");
+  assert.deepEqual(store.view().find((a) => a.id === "second")?.flag, { rank: 2, reason: "Review the migration, then merge", flaggedAt: 0 }, "an update keeps flaggedAt");
+  store.applyRegistry([entry("first", "waiting"), ...all.filter((e) => e.reg.sessionId !== "first")]);
+  assert.equal(store.view().find((a) => a.id === "first")?.flag?.reason, "Approve the deploy", "a new state keeps the flag");
+  store.clearFlag("first");
+  assert.equal(store.view().find((a) => a.id === "first")?.flag, undefined);
+  store.keepFlags((id) => id !== "tie");
+  assert.equal(store.flagOf("tie"), undefined, "keepFlags drops the rest");
+  assert.equal(store.flagOf("second")?.rank, 2);
 });
 
 const inState = (state: State) => ({ id: state, source: "live" as const, title: "", project: "", cwd: "~", state, since: 0, detail: "", helpers: [] });

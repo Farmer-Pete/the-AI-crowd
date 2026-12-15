@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { esc, renderList } from "./render.ts";
+import { DEFAULTS } from "./config.ts";
+import { esc, renderChips, renderList } from "./render.ts";
 import type { ViewAgent } from "./types.ts";
 
 const agent = (over: Partial<ViewAgent> = {}): ViewAgent => ({
@@ -39,6 +40,20 @@ test("a manager gets its own section on top, a gold row, and its team line", () 
   assert.equal(words, "2 need you · 3 working · 1 waiting on helpers · 4 idle", "by activity, not by review tier");
   assert.ok(html.includes(`<span class="act needs-you">2</span>`), "each count wears its monitor color");
   assert.ok(html.includes(`<span class="src">mgr</span>`));
+});
+
+const flag = (rank: number, reason: string) => ({ rank, reason, flaggedAt: 0 });
+
+test("flagged sessions get their own violet section, with rank and an escaped reason, and a chip", () => {
+  const boss = agent({ id: "boss", manager: true });
+  const html = renderList([boss, agent({ id: "f1", flag: flag(1, `Approve <b>prod</b>`) }), agent({ id: "f2", tier: "urgent", flag: flag(2, "Pick a name") }), agent({ id: "w", tier: "urgent" })], 0);
+  const at = (s: string) => html.indexOf(s);
+  assert.ok(at(">MANAGER<") < at(">FLAGGED FOR YOU, IN ORDER<") && at(">FLAGGED FOR YOU, IN ORDER<") < at(">NEEDS YOU<"), "between the managers and the urgent desks");
+  assert.equal(html.split("FLAGGED FOR YOU").length, 2, "one heading for all flagged rows, whatever their tier");
+  assert.ok(html.includes(`<tr class="row flagged" data-id="f1">`));
+  assert.ok(html.includes(`<div class="flagline"><span class="rank">#1</span>Approve &lt;b&gt;prod&lt;/b&gt;</div>`));
+  assert.ok(renderChips([agent({ flag: flag(1, "x") }), agent()], DEFAULTS).includes(`<span class="chip flagged"><b>1</b> flagged for you</span>`));
+  assert.ok(!renderChips([agent()], DEFAULTS).includes("flagged"), "no chip when nothing is flagged");
 });
 
 test("ended agents leave the list but helpers show under their parent", () => {

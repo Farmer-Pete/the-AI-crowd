@@ -4,7 +4,7 @@
 
 import { basename } from "node:path";
 import { homedir } from "node:os";
-import type { Activity, Agent, State, Team, Tier, ViewAgent } from "./types.ts";
+import type { Activity, Agent, Flag, State, Team, Tier, ViewAgent } from "./types.ts";
 import { describeTool, firstLine, short, type Rec, type Task, type Transcript } from "./transcript.ts";
 import type { RegistryEntry } from "./registry.ts";
 import type { PaneInfo } from "./cmux.ts";
@@ -72,6 +72,9 @@ export function createStore(clock: () => number = Date.now) {
   const sessions = new Map<string, Session>();
   const seen = new Map<string, { since: number; at: number }>();
   const touched = new Map<string, number>(); // id -> when you last prompted it or jumped to it
+  // id -> a manager's flag. Kept apart from the session, so a state change or a session that
+  // leaves and comes back keeps it. The server drops it once the session is gone for good (keepFlags).
+  const flags = new Map<string, Flag>();
   let hooksSeen = false;
 
   function session(id: string, cwd: string): Session {
@@ -177,11 +180,12 @@ export function createStore(clock: () => number = Date.now) {
     const touchedAt = Math.max(touched.get(a.id) ?? 0, a.touchedAt ?? 0) || undefined;
     // Running shells only matter on a Finished desk, where you'd ask whether it waits on one.
     const shells = state === "review" ? a.shells : undefined;
-    return { ...a, state, tier, activity, label, detailLabel: DETAIL_LABEL[state], touchedAt, shells };
+    const flag = flags.get(a.id) ?? a.flag;
+    return { ...a, state, tier, activity, label, detailLabel: DETAIL_LABEL[state], touchedAt, shells, flag };
   }
 
   // Managers first, pinned, each with a count of how the others are doing.
-  // Then everyone else, urgent first, then longest waiting first.
+  // Then the sessions a manager flagged for you, by rank. Then everyone else, urgent first, then longest waiting first.
   function view(demo: Agent[] = []): ViewAgent[] {
     const live: Agent[] = [...sessions.values()].map(({ cwdAbs, hooked, lastHookAt, pane, target, plumbing, helperTypes, awaiting, ...a }) => {
       const title = a.title || a.project;
@@ -195,7 +199,7 @@ export function createStore(clock: () => number = Date.now) {
     const all = [...demo, ...live];
     for (const marks of [seen, touched]) for (const id of marks.keys()) if (!all.some((a) => a.id === id)) marks.delete(id);
     const out = all.map(decorate).toSorted((x, y) =>
-      Number(Boolean(y.manager)) - Number(Boolean(x.manager)) || TIER_ORDER[x.tier] - TIER_ORDER[y.tier] || x.since - y.since);
+      Number(Boolean(y.manager)) - Number(Boolean(x.manager)) || byFlag(x.flag, y.flag) || TIER_ORDER[x.tier] - TIER_ORDER[y.tier] || x.since - y.since);
     const team: Team = { "needs-you": 0, working: 0, helpers: 0, idle: 0 };
     for (const a of out) if (!a.manager && a.state !== "ended") team[a.activity]++;
     return out.map((a) => (a.manager ? { ...a, team } : a));
@@ -209,12 +213,29 @@ export function createStore(clock: () => number = Date.now) {
   // You jumped to it: it counts as your latest interaction.
   const touch = (id: string) => { touched.set(id, clock()); };
 
+  // Sets or updates a flag. An update keeps flaggedAt, so it keeps its place among equal ranks.
+  function setFlag(id: string, rank: number, reason: string): Flag {
+    const flag = { rank, reason, flaggedAt: flags.get(id)?.flaggedAt ?? clock() };
+    flags.set(id, flag);
+    return flag;
+  }
+  const clearFlag = (id: string) => { flags.delete(id); };
+  const flagOf = (id: string) => flags.get(id);
+  // Drops the flags of sessions that are no longer live or lately gone.
+  const keepFlags = (keep: (id: string) => boolean) => { for (const id of flags.keys()) if (!keep(id)) flags.delete(id); };
+
   const where = (id: string) => {
     const s = sessions.get(id);
     return s && { pane: s.pane, target: s.target, plumbing: s.plumbing, cwd: s.cwdAbs };
   };
 
-  return { applyHook, applyRegistry, view, markSeen, touch, where, hooksSeen: () => hooksSeen };
+  return { applyHook, applyRegistry, view, markSeen, touch, where, setFlag, clearFlag, flagOf, keepFlags, hooksSeen: () => hooksSeen };
+}
+
+// Flagged sessions before the rest, the lowest rank first, then the one flagged first.
+function byFlag(x: Flag | undefined, y: Flag | undefined): number {
+  if (!x || !y) return Number(Boolean(y)) - Number(Boolean(x));
+  return x.rank - y.rank || x.flaggedAt - y.flaggedAt;
 }
 
 // The helpers a session waits on. When unsure it leaves one out, so the desk shows Finished and you

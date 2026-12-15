@@ -3,12 +3,16 @@
 // starts work again, errors happen mid-turn, and asleep agents stay asleep (in real life only
 // a seen agent falls asleep).
 
-import type { Agent, State } from "./types.ts";
+import type { Agent, Flag, State } from "./types.ts";
 
 type Segment = { state: State; secs: number; detail: string; padMin?: number; helpers?: string[]; shells?: string[] };
 // cast picks the character: the session id seeds the look. The seeds give the demo a cast spread
 // evenly across skin tones and archetypes (found by trying seeds against lookFor in web/office.ts).
-type Script = { project: string; title: string; cwd: string; offset: number; cast: number; manager?: boolean; segments: [Segment, ...Segment[]] };
+// flag: a manager flagged it for you, whatever state it's in.
+type Script = {
+  project: string; title: string; cwd: string; offset: number; cast: number; manager?: boolean;
+  flag?: Omit<Flag, "flaggedAt">; segments: [Segment, ...Segment[]];
+};
 
 // The first two desks below the manager stay quiet (one line each, never changing) so a screenshot shows their faces.
 const SCRIPTS: Script[] = [
@@ -29,6 +33,7 @@ const SCRIPTS: Script[] = [
   },
   {
     project: "payments", title: "Refund edge cases", cwd: "~/Code/payments", offset: 11, cast: 13,
+    flag: { rank: 1, reason: "Approve the refund rounding before the release" },
     segments: [
       { state: "review", secs: 60, detail: "Partial refunds now round down to the cent. Added 6 tests.", padMin: 3 },
     ],
@@ -79,6 +84,7 @@ const SCRIPTS: Script[] = [
   },
   {
     project: "mobile-app", title: "Dark mode toggle", cwd: "~/Code/mobile-app", offset: 5, cast: 144,
+    flag: { rank: 2, reason: "Only you know which theme design agreed on" },
     segments: [
       { state: "question", secs: 32, detail: "Should dark mode follow the system setting by default?" },
       { state: "working", secs: 12, detail: "Editing src/theme/ThemeProvider.tsx" },
@@ -123,10 +129,10 @@ const SCRIPTS: Script[] = [
 const BOOT = Date.now();
 
 // only: show just these states, each desk frozen in one segment, so you don't wait for a state to
-// come round. "shells" picks the segments with a background shell running.
+// come round. "shells" picks the segments with a background shell running, "flagged" each flagged desk once.
 function frozen(only: Set<string>): Script[] {
   return SCRIPTS.flatMap((s) => s.segments
-    .filter((g) => only.has(g.state) || (only.has("shells") && g.shells?.length))
+    .filter((g, i) => only.has(g.state) || (only.has("shells") && g.shells?.length) || (only.has("flagged") && s.flag && i === 0))
     .map((g, i): Script => ({ ...s, cast: s.cast + i, segments: [g] })));
 }
 
@@ -160,6 +166,7 @@ export function demoAgents(now: number, only?: Set<string>): Agent[] {
       helpers: (seg.helpers ?? []).map((label, i) => ({ id: `${id}-h${i}`, label })),
       shells: (seg.shells ?? []).map((label, i) => ({ id: `${id}-s${i}`, label })),
       manager: s.manager,
+      flag: s.flag && { ...s.flag, flaggedAt: BOOT },
       seat,
     };
   });

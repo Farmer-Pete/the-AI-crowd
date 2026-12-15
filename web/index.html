@@ -20,6 +20,7 @@
     --quiet: #6f9a6a;
     --phosphor: #7dff8a;
     --gold: #d4a937;
+    --flag: #c77dff;
     --pixel: "Press Start 2P", ui-monospace, monospace;
     --mono: "IBM Plex Mono", ui-monospace, monospace;
   }
@@ -35,6 +36,7 @@
   .chip { padding: 3px 9px; border-radius: 3px; font-size: 12px; border: 1px solid var(--line); background: var(--panel); }
   .chip b { font-weight: 600; }
   .chip.urgent b { color: var(--urgent); } .chip.review b { color: var(--review); } .chip.quiet b { color: var(--quiet); }
+  .chip.flagged { border-color: var(--flag); } .chip.flagged b { color: var(--flag); }
   .iconbtn { background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; }
   .iconbtn:hover { border-color: var(--muted); }
 
@@ -56,6 +58,7 @@
   .dl { font: 600 10px/1 var(--mono); text-transform: uppercase; letter-spacing: .5px; padding: 2px 5px; border-radius: 2px; background: #ffffff14; color: var(--muted); margin-right: 4px; vertical-align: 1px; }
   .dl.urgent { color: var(--urgent); background: #ff4d3d1c; } .dl.review { color: var(--review); background: #f2b2331c; }
   .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .clamp1 { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
   .clamp3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .proj { display: block; font-size: 11px; color: var(--muted); }
   .wait { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
@@ -82,6 +85,13 @@
   .va tr.row.manager .who div b { color: #f2cf63; }
   .va tr.row.manager .src { color: var(--gold); border-color: var(--gold); }
   .va tr.row.manager + tr.helper td { color: #c9b27a; }
+  /* Flagged by a manager for you: a violet section under the managers, a violet edge, and the rank
+     and reason above the detail line. Violet, so it never reads as the red, amber, or green of a state. */
+  .va tr.tier.flagged td { color: var(--flag); }
+  .va tr.row.flagged td { background: #c77dff12; }
+  .va tr.row.flagged td:first-child { box-shadow: inset 3px 0 0 var(--flag); }
+  .flagline { color: #e2bdff; font-weight: 600; margin-bottom: 2px; }
+  .rank { display: inline-block; min-width: 22px; text-align: center; font: 600 11px/1 var(--mono); color: #1c1024; background: var(--flag); padding: 3px 5px; border-radius: 2px; margin-right: 6px; vertical-align: 1px; }
   /* The team line's counts, in the colors of the manager's monitor dots. */
   .act { font-weight: 600; white-space: nowrap; }
   .act::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; background: currentColor; vertical-align: 1px; }
@@ -119,6 +129,8 @@
     .va tr.row td:nth-child(4) { grid-column: 2; grid-row: 1; align-self: end; text-align: right; }
     .va tr.row.manager td, .va tr.row.manager td:first-child { background: none; box-shadow: none; }
     .va tr.row.manager { background: #d4a93712; box-shadow: inset 3px 0 0 var(--gold); }
+    .va tr.row.flagged td, .va tr.row.flagged td:first-child { background: none; box-shadow: none; }
+    .va tr.row.flagged { background: #c77dff12; box-shadow: inset 3px 0 0 var(--flag); }
     .va tr.row:hover td, .va tr.row.selected td, .va tr.row.selected td:first-child { background: none; box-shadow: none; }
     .va tr.row:hover { background: var(--panel); }
     .va tr.row.selected { background: #7dff8a14; box-shadow: inset 3px 0 0 var(--phosphor); }

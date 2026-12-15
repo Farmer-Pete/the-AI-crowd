@@ -106,6 +106,8 @@ function lookFor(id: string): Look {
 
 // A manager keeps their own face and hair but always wears the navy blazer with a gold tie.
 const GOLD = "#d4a937";
+// A session a manager flagged for you: violet, so it never reads as a state's red, amber, or green.
+const FLAG = "#c77dff";
 function lookOf(a: { id: string; manager?: boolean }): Look {
   const look = lookFor(a.id);
   return a.manager ? { ...look, outfit: "blazer", shirt: "#23324a", accent: GOLD } : look;
@@ -291,7 +293,8 @@ function teamNames(): string {
 
 // Desk order is stable: first seen, first seated. An agent with a seat number (the demo's)
 // takes its place in seat order instead, so the demo office looks the same every time.
-// byRecent (the cmux Dock): your latest interaction sits at the top; ties keep the stable order.
+// byRecent (the cmux Dock): the sessions a manager flagged for you come first, in the server's rank order,
+// so ⇧⌘E picks the one to act on first. Then your latest interaction; ties keep the stable order.
 // Either way, managers come first: they're pinned to the corner office.
 const seatOrder: string[] = [];
 function seated(list: ViewAgent[], byRecent = false): ViewAgent[] {
@@ -304,7 +307,8 @@ function seated(list: ViewAgent[], byRecent = false): ViewAgent[] {
   }
   for (let i = seatOrder.length - 1; i >= 0; i--) if (!byAgentId.has(seatOrder[i] ?? "")) seatOrder.splice(i, 1);
   const stable = seatOrder.flatMap((id) => byAgentId.get(id) ?? []);
-  const ordered = byRecent ? stable.toSorted((a, b) => (b.touchedAt ?? 0) - (a.touchedAt ?? 0)) : stable;
+  const recent = () => stable.filter((a) => !a.flag).toSorted((a, b) => (b.touchedAt ?? 0) - (a.touchedAt ?? 0));
+  const ordered = byRecent ? [...list.filter((a) => a.flag), ...recent()] : stable;
   return ordered.toSorted((a, b) => Number(Boolean(b.manager)) - Number(Boolean(a.manager)));
 }
 
@@ -391,11 +395,13 @@ function drawDesk(c: Ctx, s: Slot, t: number, rowWidth = 0, glyphs = true) {
   }
   // attention: an outline around the desk, or in one column a divider under it.
   // A manager's is gold unless it needs you, when it rings red like any other desk.
+  // A flagged desk gets a steady violet one, inside any red one.
   const boss = Boolean(a.manager);
   if (rowWidth) {
-    const color = tier === "urgent" ? `rgba(255,77,61,${pulse + 0.3})` : boss ? GOLD : tier === "review" ? "rgba(242,178,51,.8)" : "rgba(120,120,110,.35)";
-    px(c, 0, y + 45, rowWidth, tier === "quiet" && !boss ? 0.7 : 1.5, color);
+    const color = tier === "urgent" ? `rgba(255,77,61,${pulse + 0.3})` : a.flag ? FLAG : boss ? GOLD : tier === "review" ? "rgba(242,178,51,.8)" : "rgba(120,120,110,.35)";
+    px(c, 0, y + 45, rowWidth, tier === "quiet" && !boss && !a.flag ? 0.7 : 1.5, color);
   } else {
+    if (a.flag) { c.strokeStyle = FLAG; c.lineWidth = 1.5; c.strokeRect(x + 3, y - 6, CELL_W - 8, 50); }
     if (tier === "urgent") { c.strokeStyle = `rgba(255,77,61,${pulse + 0.2})`; c.lineWidth = 1.5; c.strokeRect(x + 1, y - 8, CELL_W - 4, 54); }
     else if (boss) { c.strokeStyle = GOLD; c.lineWidth = 1; c.strokeRect(x + 1, y - 8, CELL_W - 4, 54); }
     if (tier === "review" && !boss) { c.strokeStyle = "rgba(242,178,51,.55)"; c.lineWidth = 1; c.strokeRect(x + 1, y - 8, CELL_W - 4, 54); }
@@ -453,6 +459,11 @@ function drawDesk(c: Ctx, s: Slot, t: number, rowWidth = 0, glyphs = true) {
   if (glyphs && a.state === "error") bubble(c, x + 6, y - 9, ["!"], "#d22");
   // asleep: an empty chair with z's drifting up from it
   if (a.state === "idle") for (let i = 0; i < 2; i++) { const p = (t * 0.5 + i * 0.5) % 1; glyph(c, "z", x + 17 + p * 6, y + 8 - p * 14, `rgba(220,220,255,${1 - p})`); }
+  // flagged: a violet pennant on the desk, its rank drawn on it in the label pass
+  if (a.flag && a.state !== "ended") {
+    px(c, x + 2, y + 2, 1, 20, "#cfc6aa");
+    px(c, x + 3, y + 2, 9, 7, FLAG); px(c, x + 12, y + 2, 1, 3, FLAG); px(c, x + 12, y + 6, 1, 3, FLAG);
+  }
   // helpers (subagents): one badge above the desk, a tiny figure plus a count drawn in the label pass
   if (a.helpers.length) {
     const bx = x + 36, by = y - 9;
@@ -485,7 +496,8 @@ function wrap(c: Ctx, text: string, maxW: number, maxLines = 3) {
 
 // A speech bubble above a desk, in real pixels. Urgent ones are paper white with a red edge;
 // hover ones are a green-on-black thought from the monitor.
-function speech(c: Ctx, s: Slot, scale: number, alpha = 1) {
+// flagOnly: the bubble is up only because of a flag, so it says just the rank and the reason.
+function speech(c: Ctx, s: Slot, scale: number, alpha = 1, flagOnly = false) {
   const a = s.a;
   c.globalAlpha = alpha;
   const urgent = a.tier === "urgent";
@@ -496,7 +508,9 @@ function speech(c: Ctx, s: Slot, scale: number, alpha = 1) {
   const shells = a.shells?.length ? wrap(c, `STILL RUNNING: ${a.shells.map((h) => h.label).join(", ")}`, maxW, 2) : [];
   // A manager's bubble also says how the rest of the office is doing.
   const team = a.team ? wrap(c, `TEAM: ${teamLine(a.team)}`, maxW, 3) : [];
-  const lines = [...wrap(c, `${label ? label.toUpperCase() + ": " : ""}${a.detail}`, maxW, 4), ...team, ...shells];
+  // A flagged desk leads with its rank and the manager's reason, in violet.
+  const flag = a.flag ? wrap(c, `#${a.flag.rank} ${a.flag.reason}`, maxW, 7) : [];
+  const lines = flagOnly ? flag : [...flag, ...wrap(c, `${label ? label.toUpperCase() + ": " : ""}${a.detail}`, maxW, 4), ...team, ...shells];
   const w = Math.max(...lines.map((l) => c.measureText(l).width)) + 18;
   const h = lines.length * 15 + 11;
   // The box stays centred on its desk, so it never runs into the next one. The tail points
@@ -505,15 +519,16 @@ function speech(c: Ctx, s: Slot, scale: number, alpha = 1) {
   const tx = Math.min(Math.max((s.x + 20) * scale, x + 12), x + w - 12);
   const y = Math.max(2, (s.y - 2) * scale - 8 - h); // keeps the top row's bubbles on the canvas
   // Urgent: paper with a red edge. A manager: gold on dark brown. Anyone else: green on black.
+  // A flagged desk keeps its fill but gets a violet edge.
   const boss = Boolean(a.manager) && !urgent;
   c.fillStyle = urgent ? "#fdfbf3" : boss ? "#1d1606" : "#0d1a10";
-  c.strokeStyle = urgent ? "#ff4d3d" : boss ? GOLD : "#7dff8a";
+  c.strokeStyle = a.flag ? FLAG : urgent ? "#ff4d3d" : boss ? GOLD : "#7dff8a";
   c.lineWidth = 2;
   c.beginPath(); c.roundRect(x, y, w, h, 6); c.fill(); c.stroke();
   c.beginPath(); c.moveTo(tx - 6, y + h - 1); c.lineTo(tx, y + h + 8); c.lineTo(tx + 6, y + h - 1); c.fill();
-  c.fillStyle = urgent ? "#26241d" : boss ? "#f6dc8a" : "#7dff8a";
+  const text = urgent ? "#26241d" : boss ? "#f6dc8a" : "#7dff8a";
   c.textAlign = "left";
-  lines.forEach((l, i) => c.fillText(l, x + 9, y + 18 + i * 15));
+  lines.forEach((l, i) => { c.fillStyle = i < flag.length ? (urgent ? "#7a2bb0" : "#e2bdff") : text; c.fillText(l, x + 9, y + 18 + i * 15); });
   c.globalAlpha = 1;
 }
 
@@ -617,9 +632,12 @@ function mountOffice(host: HTMLElement, scale: number) {
       const lx = single ? (lw * scale) / 2 : (s.x + CELL_W / 2) * scale;
       const ly = (s.y + 43) * scale;
       c.fillStyle = "#000a"; c.fillText(label, lx + 1, ly + 1);
-      c.fillStyle = s.a.tier === "urgent" ? "#ff8a7d" : s.a.manager ? "#f2cf63" : s.a.tier === "review" ? "#f6cd74" : "#d9d4c4";
+      c.fillStyle = s.a.tier === "urgent" ? "#ff8a7d" : s.a.flag ? "#e2bdff" : s.a.manager ? "#f2cf63" : s.a.tier === "review" ? "#f6cd74" : "#d9d4c4";
       c.fillText(label, lx, ly);
     }
+    // The rank on each flagged desk's pennant.
+    c.font = `700 ${scale * 4.2}px "IBM Plex Mono", monospace`; c.fillStyle = "#1c1024";
+    for (const s of slots) if (s.a.flag && s.a.state !== "ended") c.fillText(String(s.a.flag.rank), (s.x + 7.5) * scale, (s.y + 7) * scale);
     c.textAlign = "left";
     if (wall) {
       if (wall.sign) { c.font = `${scale * 4}px "Press Start 2P", monospace`; c.fillStyle = "#e7d27a"; c.fillText("AI DEPT", 11 * scale, 15 * scale); }
@@ -629,7 +647,7 @@ function mountOffice(host: HTMLElement, scale: number) {
     }
     c.font = `600 ${scale * 4}px "IBM Plex Mono", monospace`; c.fillStyle = "#222";
     for (const s of slots) if (s.a.helpers.length) c.fillText(`×${s.a.helpers.length}`, (s.x + 43) * scale, (s.y - 2) * scale);
-    // Urgent desks always say what they're asking. Hovering any desk shows its detail line.
+    // Urgent and flagged desks always say what they're asking. Hovering any desk shows its detail line.
     // A changed line pops up for a few seconds, fading in fast and out slowly.
     if (scale >= 2) {
       const nowMs = Date.now();
@@ -638,11 +656,14 @@ function mountOffice(host: HTMLElement, scale: number) {
         return settings.popBubbles && age < POP_MS ? Math.min(1, age / 200, (POP_MS - age) / 1000) : 0;
       };
       const show = slots
-        .map((s) => ({ s, alpha: s.a.tier === "urgent" || s.a.id === hoverId ? 1 : popAlpha(s.a.id) }))
+        .map((s) => {
+          const full = s.a.tier === "urgent" || s.a.id === hoverId ? 1 : popAlpha(s.a.id);
+          return { s, alpha: s.a.flag ? 1 : full, flagOnly: Boolean(s.a.flag) && full === 0 };
+        })
         .filter((b) => b.s.a.state !== "ended" && b.alpha > 0);
       // The hovered desk's bubble draws last, on top.
       const hovered = (b: { s: Slot }) => Number(b.s.a.id === hoverId);
-      for (const b of show.toSorted((p, q) => hovered(p) - hovered(q))) speech(c, b.s, scale, b.alpha);
+      for (const b of show.toSorted((p, q) => hovered(p) - hovered(q))) speech(c, b.s, scale, b.alpha, b.flagOnly);
     }
     requestAnimationFrame(frame);
   }
@@ -792,7 +813,8 @@ function alertOnChanges() {
     if (a.tier === "urgent" && settings.urgentSound) ring(a.state);
     if (a.tier === "review" && settings.reviewSound) ring(a.state);
   }
-  const n = agents.filter((a) => a.tier === "urgent" && a.state !== "ended").length;
+  // Flagged sessions count too: a manager says you must act on them.
+  const n = agents.filter((a) => (a.tier === "urgent" || a.flag) && a.state !== "ended").length;
   const counted = settings.tabCount && n > 0;
   const name = DEMO ? "The AI Crowd (demo)" : "The AI Crowd";
   document.title = counted ? `(${n}) ${name}` : name;

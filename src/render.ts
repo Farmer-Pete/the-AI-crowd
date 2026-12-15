@@ -30,27 +30,32 @@ function ago(since: number, now: number): string {
 // The page reads data-id to jump on a click and to mark the row picked with the keyboard.
 const jumpAttr = (id: string) => (SAFE_ID.test(id) ? ` data-id="${id}"` : "");
 
+// A flagged session: its rank and the manager's reason, above the usual detail line.
+const flagLine = (a: ViewAgent) => (a.flag ? `<div class="flagline"><span class="rank">#${a.flag.rank}</span>${esc(a.flag.reason)}</div>` : "");
+
 function row(a: ViewAgent, now: number): string {
   const detail = `${a.detailLabel ? `<span class="dl ${a.tier}">${a.detailLabel}</span>` : ""}${esc(a.detail)}`;
   const sub = (kind: string, list: { label: string }[]) => list.map((h) => `<tr class="helper"><td colspan="4">↳ ${kind}: ${esc(h.label)}</td></tr>`).join("");
   const team = a.team ? `<tr class="helper"><td colspan="4">↳ team: ${teamLine(a.team)}</td></tr>` : "";
   const helpers = team + sub("helper", a.helpers) + sub("shell", a.shells ?? []);
-  return `<tr class="row${a.manager ? " manager" : ""}"${jumpAttr(a.id)}>` +
+  return `<tr class="row${a.manager ? " manager" : ""}${a.flag ? " flagged" : ""}"${jumpAttr(a.id)}>` +
     `<td><div class="who"><img class="portrait" data-portrait="${esc(a.id)}" alt=""><div>` +
     `<small class="proj" title="${esc(a.cwd)}">${esc(a.project)}</small><b${a.about ? ` title="${esc(a.about)}"` : ""}>${esc(a.title)}</b> <span class="src">${a.manager ? "mgr" : a.source}</span></div></div></td>` +
-    `<td><div class="clamp" title="${esc(a.detail)}">${detail}</div></td>` +
+    `<td>${flagLine(a)}<div class="${a.flag ? "clamp1" : "clamp"}" title="${esc(a.detail)}">${detail}</div></td>` +
     `<td><span class="pill ${a.tier}">${esc(a.label)}</span></td>` +
     `<td class="wait${a.tier !== "quiet" ? " long" : ""}">${ago(a.since, now)}</td></tr>${helpers}`;
 }
 
 export function renderList(view: ViewAgent[], now: number): string {
   const rows: string[] = [];
-  // The view puts managers first. They get their own heading, so their tier never starts a section.
+  // The view puts managers first, then the sessions a manager flagged, by rank. Each gets its own
+  // heading, so their tier never starts a section.
   let lastHeading = "";
   for (const a of view) {
     if (a.state === "ended") continue;
-    const heading = a.manager ? "MANAGER" : TIER_HEADING[a.tier];
-    if (heading !== lastHeading) rows.push(`<tr class="tier${a.manager ? " manager" : ""}"><td colspan="4">${heading}</td></tr>`);
+    const kind = a.manager ? "manager" : a.flag ? "flagged" : "";
+    const heading = a.manager ? "MANAGER" : a.flag ? "FLAGGED FOR YOU, IN ORDER" : TIER_HEADING[a.tier];
+    if (heading !== lastHeading) rows.push(`<tr class="tier${kind ? ` ${kind}` : ""}"><td colspan="4">${heading}</td></tr>`);
     lastHeading = heading;
     rows.push(row(a, now));
   }
@@ -60,8 +65,10 @@ export function renderList(view: ViewAgent[], now: number): string {
 
 export function renderChips(view: ViewAgent[], settings: Settings): string {
   const n = { urgent: 0, review: 0, quiet: 0 };
-  for (const a of view) if (a.state !== "ended") n[a.tier]++;
+  let flagged = 0;
+  for (const a of view) if (a.state !== "ended") { n[a.tier]++; if (a.flag) flagged++; }
   return `<div id="chips" class="chips">` +
+    (flagged ? `<span class="chip flagged"><b>${flagged}</b> flagged for you</span>` : "") +
     `<span class="chip urgent"><b>${n.urgent}</b> need you</span>` +
     `<span class="chip review"><b>${n.review}</b> to review</span>` +
     `<span class="chip quiet"><b>${n.quiet}</b> fine</span>` +
