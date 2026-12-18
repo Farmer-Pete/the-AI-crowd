@@ -14,7 +14,8 @@ export type Caller = { pid: number | null; agent: string | null; name: string | 
 // page: a click on the page. api: a program, named in caller when the server could trace it.
 // auto:spawn: a spawn stopped at the folder-trust prompt. auto:spawn-registered: that session then registered.
 // auto:dialog: a session asked you something for longer than the grace period. auto:state-left: it stopped asking.
-export type By = "page" | "api" | "auto:spawn" | "auto:spawn-registered" | "auto:dialog" | "auto:state-left";
+// hotkey: the next-todo key (POST /api/todos/next). auto:human-turn: you typed in the active todo's session.
+export type By = "page" | "api" | "hotkey" | "auto:spawn" | "auto:spawn-registered" | "auto:dialog" | "auto:state-left" | "auto:human-turn";
 
 export type EventBody =
   // The server started or stopped. Between a stop and the next start, nothing was recorded.
@@ -29,7 +30,8 @@ export type EventBody =
   | { type: "dialog.open"; agent: string; kind: "question" | "permission"; ask: string }
   | { type: "dialog.close"; agent: string; kind: "question" | "permission"; ms: number; to: State; answeredBy: "crowd-click" | "focused" | "unknown" }
   // You typed a prompt into a session (a transcript turn with origin.kind "human"). text is its start.
-  | { type: "human-turn"; agent: string; uuid: string | null; text: string }
+  // typedAt: when the transcript says you sent it, which can be up to a look earlier than at.
+  | { type: "human-turn"; agent: string; uuid: string | null; text: string; typedAt?: number }
   // A message joined a session's queue. blocked: the session was waiting on you at the time, so the
   // message sits there until you answer.
   | { type: "queue"; agent: string; depth: number; state: State; blocked: boolean }
@@ -37,14 +39,15 @@ export type EventBody =
   | { type: "wait.start"; wait: string; agent: string; until: string[]; deadline: number; caller: Caller | null }
   | { type: "wait.end"; wait: string; agent: string; reason: "matched" | "timeout" | "gone" | "dropped" | "hung-up"; waitedMs: number }
   // A todo changed. ops: create, edit, tick, reopen, delete. by says what made the change.
-  | { type: "todo"; op: "create" | "edit" | "tick" | "reopen" | "delete"; todo: string; agent: string | null; text: string; changed: string[]; by: By; caller: Caller | null }
+  | { type: "todo"; op: "create" | "edit" | "tick" | "reopen" | "activate" | "delete"; todo: string; agent: string | null; text: string; changed: string[]; by: By; caller: Caller | null }
   // POST /api/spawn: started, stopped at the folder-trust prompt, registered, or timed out.
   | { type: "spawn"; op: "start" | "folder-trust" | "registered" | "timeout"; session: string; name: string; cwd: string; workspace: string | null; caller: Caller | null }
   // The page: a client connected or left, came into view or went out of it, or opened or closed the to-do list.
   // "visible" means the page was on screen, not that anyone read it.
   | { type: "view"; op: "connect" | "disconnect" | "visible" | "hidden" | "todos-open" | "todos-close"; client: string }
-  // A click or key on the page that jumps to a session: from a desk, a list row, a todo, the keyboard, or the extinguisher.
-  | { type: "click"; via: "desk" | "row" | "todo" | "key" | "fire"; agent: string | null; client: string }
+  // A click or key that jumps to a session: from a desk, a list row, a todo, the page's keyboard, the
+  // extinguisher, or the next-todo key, which works from anywhere in cmux.
+  | { type: "click"; via: "desk" | "row" | "todo" | "key" | "fire" | "next"; agent: string | null; client: string }
   // The server told the pushTo session something through cmux: a new dialog todo, or your prompt in a
   // session it watches. agent is the session it's about. ok false: it couldn't, and error says why.
   | { type: "push"; reason: "dialog" | "turn"; agent: string; todo: string | null; to: string; ok: boolean; error: string | null };

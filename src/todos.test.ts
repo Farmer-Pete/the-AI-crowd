@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTodos, parseTodo } from "./todos.ts";
+import { createTodos, nextTodo, parseTodo } from "./todos.ts";
 import type { Todo } from "./types.ts";
 
 async function setup() {
@@ -85,7 +85,7 @@ function error(body: unknown, old?: Todo): string {
   const r = parseTodo(body, old);
   return "error" in r ? r.error : "";
 }
-const OLD: Todo = { id: "t", text: "approve the deploy", agentId: null, kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 0, updatedAt: 0, doneAt: null };
+const OLD: Todo = { id: "t", text: "approve the deploy", agentId: null, kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 0, updatedAt: 0, doneAt: null, activeAt: null };
 
 test("a change is checked before it reaches the list", () => {
   assert.deepEqual(parseTodo({ text: "  Approve: it  ", agentId: "s1", order: 2, done: false }), { text: "Approve: it", agentId: "s1", order: 2, done: false });
@@ -137,12 +137,13 @@ test("waitingOn.since defaults to the time of the change", async () => {
 
 test("a saved todo that fails the rules for a new one leaves the list when it loads, and the file with the next change", async () => {
   const { path, open, cleanup } = await setup();
-  const good = { id: "good", text: "Set: SEG-657 story points", agentId: "s1", kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 1, updatedAt: 1, doneAt: null };
+  const good = { id: "good", text: "Set: SEG-657 story points", agentId: "s1", kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 1, updatedAt: 1, doneAt: null, activeAt: null };
   const fails = [
     { ...good, id: "no-kind", kind: undefined },
     { ...good, id: "no-agent", agentId: undefined },
     { ...good, id: "not-an-action", text: "approve the deploy" },
     { ...good, id: "wait-on-no-one", kind: "external" },
+    { ...good, id: "no-active-at", activeAt: undefined },
   ];
   await writeFile(path, JSON.stringify([good, ...fails]));
   const todos = open();
@@ -153,5 +154,30 @@ test("a saved todo that fails the rules for a new one leaves the list when it lo
   const added = todos.add({ text: "Answer: B", agentId: "s2" });
   await todos.saved();
   assert.deepEqual(await ids(), ["good", added?.id], "the next change rewrites the file without them");
+  await cleanup(todos);
+});
+
+test("one todo is active at a time, a tick ends it, and the next-todo key goes round the open todos that are yours", async () => {
+  const { open, cleanup, tick } = await setup();
+  const todos = open();
+  const a = todos.add({ text: "Answer: A", agentId: null });
+  const w = todos.add({ text: "Hear back: W", agentId: null, kind: "external", waitingOn: { who: "Legal" } });
+  const b = todos.add({ text: "Set: B", agentId: null });
+  const press = () => {
+    const n = nextTodo(todos.list());
+    if (n) todos.activate(n.todo.id);
+    tick();
+    return n && `${n.place}/${n.of} ${n.todo.text}`;
+  };
+  assert.deepEqual([press(), press(), press()], ["1/2 Answer: A", "2/2 Set: B", "1/2 Answer: A"], "a todo you skip stays open and comes back; the wait on Legal is passed by");
+  assert.deepEqual(todos.list().filter((t) => t.activeAt !== null).map((t) => t.text), ["Answer: A"], "one at a time");
+  todos.update(a?.id ?? "", { done: true });
+  assert.equal(todos.get(a?.id ?? "")?.activeAt, null, "a ticked todo isn't active");
+  assert.equal(todos.activate(a?.id ?? ""), undefined, "nor can it become so");
+  assert.equal(press(), "1/1 Set: B", "with none active, the key starts at the top");
+  assert.ok(todos.activate(w?.id ?? "")?.activeAt, "a click can still start you on a wait");
+  assert.equal(press(), "1/1 Set: B");
+  todos.update(b?.id ?? "", { done: true });
+  assert.equal(nextTodo(todos.list()), undefined, "only a wait on someone else is left: nothing for the key");
   await cleanup(todos);
 });

@@ -42,9 +42,10 @@ export type Flag = { todo: string; rank: number; reason: string };
 // order is the array's order. createdAt, updatedAt, doneAt, and waitingOn.since are epoch ms.
 export type TodoKind = "ask" | "dialog" | "external";
 export type WaitingOn = { who: string; since: number };
+// activeAt: when you last clicked it, or the next-todo key picked it, while it was open. One todo at most has it.
 export type Todo = {
   id: string; text: string; agentId: string | null; kind: TodoKind; detail: string | null; waitingOn: WaitingOn | null;
-  done: boolean; createdAt: number; updatedAt: number; doneAt: number | null;
+  done: boolean; createdAt: number; updatedAt: number; doneAt: number | null; activeAt: number | null;
 };
 // A todo as the API and the page get it: order is its place among the open todos, 1 first, and null once done.
 export type ListedTodo = Todo & { order: number | null };

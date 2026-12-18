@@ -122,7 +122,14 @@ curl -s -X POST localhost:4747/api/spawn -H 'content-type: application/json' \
 
 ### The to-do list
 
-A manager session keeps a to-do list for you: what you, in person, must do, in order. The page shows it above the office: open todos numbered in order, then any done in the last 5 minutes, ticked. After that a done todo leaves the page on its own, but its record stays: `GET /api/todos` still lists it, and `"done": false` reopens it. Click its header to close it down to one line, which still shows how many are open. Your browser remembers that, and a new todo changes the count without opening the list. A todo can link to a session, which puts that session on your to-do list (its `flag`, above), and a click on the todo jumps to it. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
+A manager session keeps a to-do list for you: what you, in person, must do, in order. The page shows it above the office: the todo you're on first, with its detail open, then the other open todos numbered in order, then the waits on other people under "WAITING ON OTHERS". Below them, a closed "DONE" group counts the todos ticked in the last day and names the latest. Click it to open it. After a day a done todo leaves the page, but its record stays: `GET /api/todos` still lists it, and `"done": false` reopens it. Click the list's header to close it down to one line, which still shows how many are open. Your browser remembers both choices, and a new todo changes the count without opening the list. A todo can link to a session, which puts that session on your to-do list (its `flag`, above).
+
+A click on an open todo starts you on it: it becomes the active todo, the only one, and the page jumps to its session when it has one. The page's toast leads with the action, so you know what to do before the window has drawn. The active todo ticks itself, logged with the cause, when:
+
+- you type a prompt in its session after you started on it (`auto:human-turn`), or
+- its session was asking you something when you started on it, and stops asking (`auto:state-left`).
+
+A tick you didn't mean is one click away from undone: open the DONE group, or send `"done": false`. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
 
 A todo has:
 
@@ -132,8 +139,9 @@ A todo has:
 | `agentId` | The session a click on it jumps to, or `null` when no session can take it, such as a Jira field. The page marks a `null` one "no session", and a linked one whose session has ended "its session ended". |
 | `kind` | `ask` (the default), `dialog` (made by the server, below), or `external`: you wait on someone outside. |
 | `waitingOn` | For `external`: `who` you wait on, and `since`, in epoch milliseconds, which defaults to when you set it. The page shows both. |
-| `detail` | Markdown with more about it, up to 16 KB, or `null`. The page shows it on hover. |
+| `detail` | Markdown with more about it, up to 16 KB, or `null`. The page shows it on hover, and open under the active todo: paragraphs, `- ` lists, code blocks, `` `code` `` and `**bold**`, with everything else as plain text. |
 | `done`, `order` | Whether it's done, and its place among the open todos, 1 first, or `null` once done. |
+| `activeAt` | When you started on it, by a click or the next-todo key, or `null`. One open todo at most has it. The API reads it but can't set it. |
 | `id`, `createdAt`, `updatedAt`, `doneAt` | Its id, and times in epoch milliseconds. |
 
 A new todo must have `text` and `agentId`, and an `external` one `waitingOn.who`. Leaving `agentId` out is a `400`, because a todo that can't jump to its session leaves you to find it yourself: send `null` to say it has none. A saved todo is held to the same rules: when the server starts, it drops any that fails them from the list and prints each in full to its log, so the manager that keeps it can add it again. The next change to the list leaves them out of `todos.json`.
@@ -146,6 +154,7 @@ When a session asks you something, a question or a permission prompt, for longer
 | `POST /api/todos` | Adds one from `text` and `agentId`, with `order`, `kind`, `waitingOn`, and `detail` if you like. It goes last without an `order`, and first with `order` `0` or `1`. Answers `201`. |
 | `POST /api/todos/<id>` | Changes any of its fields: `agentId` `null` unlinks, `done: false` reopens one about where it was. A done todo takes no `order`. |
 | `DELETE /api/todos/<id>` | Removes one. |
+| `POST /api/todos/next` | The next-todo key, below. |
 
 Each change answers with the `todo` once it's saved. An unknown field, such as `rank`, is a `400`, and so is an `agentId` that `GET /api/agents` doesn't list.
 
@@ -161,12 +170,24 @@ curl -s -X POST localhost:4747/api/todos/<todo id> -H 'content-type: application
 curl -s -X DELETE localhost:4747/api/todos/<todo id>
 ```
 
+#### The next-todo key
+
+`POST /api/todos/next` starts you on the next todo, the same as a click on it: the open todo after the active one, in list order. After the last it goes round to the first, so a todo you skip stays open and comes back. A wait on someone else (`external`) isn't yours to act on, so it's passed by. With no active todo, after a tick say, it starts at the top. It shows the action in a cmux notification on the session's tab, which replaces the one from the press before, and in the toast of any open page. It answers with the `todo`, its `place` and how many it goes round (`of`), and what it `said`. It never ticks anything.
+
+Bind it to a key with the macOS Shortcuts app, so it works from anywhere, in cmux or not:
+
+1. In Shortcuts, make a shortcut named "Next todo" with one "Run Shell Script" action: `curl -s -X POST http://localhost:4747/api/todos/next`.
+2. In its details, add a keyboard shortcut, such as ⌃⌥N.
+3. The first run asks you to allow scripts: Shortcuts, Settings, Advanced, Allow Running Scripts.
+
+A cmux action can't do it: a `command` action opens a new terminal tab on every press, or types the command into the focused terminal.
+
 ### Told without asking: push and the feed
 
 Set `pushTo` in `config.json` to a session's name, such as `"Manager"`, and the server tells that session two things through `cmux agent message`. cmux delivers it through the session's hooks, so it never reads as a prompt you typed:
 
 - A new `dialog` todo: who asks, for how long, and the todo.
-- Your first prompt in a watched session. A session is watched while an open todo links to it, and for `triggerHorizonH` (2) hours after you click a todo for it or the `pushTo` session waits on it. One push per such cause: your later prompts there go to the feed only.
+- Your first prompt in a watched session. A session is watched while an open todo links to it, and for `triggerHorizonH` (2) hours after you click a todo for it, the next-todo key goes to it, or the `pushTo` session waits on it. One push per such cause: your later prompts there go to the feed only.
 
 `pushTo` must name a running session: one that ended doesn't count. Each push is a `push` event, with `ok` and, when it failed, `error`. A turn push that failed doesn't count, so your next prompt there tries again. With `pushTo` empty, the default, the server pushes nothing.
 
@@ -187,13 +208,13 @@ The server writes down what happens in the office, so you can later ask how long
 | `state` | A session's state changed. | `agent`, `from`, `to`, `msInFrom` (how long the old state lasted), `detail` |
 | `dialog.open` | A session asked you something (`question`) or asked to run something (`permission`). | `agent`, `kind`, `ask` |
 | `dialog.close` | It stopped asking. `answeredBy` is a best guess: `crowd-click` when you clicked through to it from this page while it asked, `focused` when its terminal was cmux's active one at the last look before it closed, and `unknown` otherwise. A keystroke sent from another session looks like `focused` or `unknown`. | `agent`, `kind`, `ms`, `to`, `answeredBy` |
-| `human-turn` | You typed a prompt into a session (`origin.kind` `human` in its transcript). Read every 2 seconds, so two prompts that close together log only the second. | `agent`, `uuid`, `text` (the first 200 characters) |
+| `human-turn` | You typed a prompt into a session (`origin.kind` `human` in its transcript). Read every 2 seconds, so two prompts that close together log only the second. | `agent`, `uuid`, `text` (the first 200 characters), `typedAt` (the transcript's time for it) |
 | `queue` | A message joined a session's queue. `blocked` says the session was waiting on you, so the message sits until you answer. | `agent`, `depth`, `state`, `blocked` |
 | `wait.start`, `wait.end` | A `GET /api/wait` opened or ended. `reason` is `matched`, `timeout`, `gone`, `hung-up` (the caller left), or `dropped` (the server stopped). | `wait`, `agent`, `until`, `deadline`, `caller`; `reason`, `waitedMs` |
-| `todo` | A todo was created, edited, ticked, reopened, or deleted. `by` says what did it: `api`, `page`, or an automatic cause: `auto:spawn` and `auto:spawn-registered` (folder trust), `auto:dialog` and `auto:state-left` (dialog todos). | `op`, `todo`, `agent`, `text`, `changed` (the fields sent), `by`, `caller` |
+| `todo` | A todo was created, edited, ticked, reopened, started on (`activate`), or deleted. `by` says what did it: `api`, `page`, `hotkey` (the next-todo key), or an automatic cause: `auto:spawn` and `auto:spawn-registered` (folder trust), `auto:dialog` and `auto:state-left` (dialog todos, and the active todo), `auto:human-turn` (your prompt in the active todo's session). | `op`, `todo`, `agent`, `text`, `changed` (the fields sent), `by`, `caller` |
 | `spawn` | A `POST /api/spawn` started, stopped at the folder-trust prompt, registered, or timed out. | `op`, `session`, `name`, `cwd`, `workspace`, `caller` |
 | `view` | A page connected or left, came into view or went out of it (such as the Dock shown or hidden), or opened or closed the to-do list. In view means on screen, not read. | `op`, `client` (one id per page load) |
-| `click` | A jump to a session from the page: `via` a `desk`, a list `row`, a `todo`, the keyboard (`key`), or the extinguisher (`fire`). | `via`, `agent`, `client` |
+| `click` | A jump to a session: from the page `via` a `desk`, a list `row`, a `todo`, the keyboard (`key`), or the extinguisher (`fire`), or from the next-todo key (`next`). | `via`, `agent`, `client` |
 | `push` | The server told the `pushTo` session about a new dialog todo (`reason` `dialog`) or a prompt in a watched session (`turn`). | `reason`, `agent`, `todo`, `to`, `ok`, `error` |
 
 `caller` names the session that sent an API request: the server follows the request's connection to the process that made it, then up its parent processes to a Claude Code session. It's `null` when that fails, and `agent` is `null` for a program outside any session.

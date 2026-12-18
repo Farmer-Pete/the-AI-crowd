@@ -17,7 +17,7 @@ import { EVENT_TYPES, createEvents, type By, type Caller } from "./events.ts";
 import { createObserver } from "./observe.ts";
 import { folderTrusted } from "./trust.ts";
 import { demoAgents, demoTodos } from "./demo.ts";
-import { agentMessage, createWorkspace, focus, heldMessages, matchPane, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
+import { agentMessage, createWorkspace, focus, heldMessages, matchPane, notify, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
 import { dialogTodo, dueDialogs } from "./dialogtodos.ts";
 import { FEED_TYPES, feedItems, took } from "./feed.ts";
 import { readRegistry } from "./registry.ts";
@@ -26,7 +26,7 @@ import { readShortcuts } from "./shortcuts.ts";
 import { renderChips, renderList, renderTodos } from "./render.ts";
 import { URGENT, createStore, type HookEvent, type Store } from "./store.ts";
 import { readLastTurns, readTranscript, searchTranscript, short, transcriptPath } from "./transcript.ts";
-import { createTodos, parseTodo, type TodoChange } from "./todos.ts";
+import { createTodos, nextTodo, parseTodo, type TodoChange } from "./todos.ts";
 import { readUsage } from "./usage.ts";
 import type { ListedTodo, PageState, Settings, Shortcuts, State, ViewAgent } from "./types.ts";
 
@@ -117,7 +117,7 @@ function settle() {
   observer.observe(view, (id) => {
     const w = store.where(id);
     const p = w?.plumbing;
-    return { promptUuid: p?.prompt?.uuid, promptText: p?.prompt?.text, queued: p?.queue?.queued, active: w?.target?.active };
+    return { promptUuid: p?.prompt?.uuid, promptAt: p?.prompt?.at, promptText: p?.prompt?.text, queued: p?.queue?.queued, active: w?.target?.active };
   });
   react(view);
   const roster = view.map((a) => entryFor(LIVE, a));
@@ -172,6 +172,40 @@ async function jump(v: View, id: string, fromCmux = false): Promise<string> {
   } catch {
     return "Couldn't reach cmux. Start The AI Crowd from a cmux terminal so it can talk to cmux.";
   }
+}
+
+// You start on a todo: a click on it in the page (via todo), or the next-todo key (via next). It becomes the
+// active todo, and cmux shows its session when it has one that's still here. The answer leads with the
+// action, so the toast tells you what to do before the window has drawn.
+async function startOn(v: View, id: string, via: "todo" | "next", fromCmux = false, client = ""): Promise<string> {
+  const agents = v.agents();
+  const t = v.todos(agents, Date.now()).find((x) => x.id === id && x.order !== null);
+  if (!t) return "That todo is done or gone.";
+  if (!v.demo) {
+    const active = todos.activate(t.id);
+    if (active) logTodo(active, "activate", ["activeAt"], via === "next" ? "hotkey" : "page", null);
+  }
+  const a = t.agentId ? agents.find((x) => x.id === t.agentId && x.state !== "ended") : undefined;
+  if (!a) return t.agentId ? `${t.text} · its session ended` : t.text;
+  if (!v.demo) events.record({ type: "click", via, agent: a.id, client });
+  return `${t.text} · ${await jump(v, a.id, fromCmux)}`;
+}
+
+// POST /api/todos/next, the next-todo key: a cmux action with a shortcut runs it with curl, from anywhere in
+// cmux. It starts you on the next todo (nextTodo), the same as a click on it, and says the action where
+// you'll see it with the page hidden: a cmux notification on the session's tab, which replaces the one from
+// the last press. A page that's open shows it too. It never ticks anything.
+let nextNotice: string | null = null;
+async function nextUp(): Promise<Reply> {
+  const n = nextTodo(todos.list());
+  const said = n ? await startOn(LIVE, n.todo.id, "next") : "Nothing on your list. Carry on.";
+  const title = n ? `To do ${n.place} of ${n.of}` : "Your to-do list";
+  const agent = n?.todo.agentId;
+  const surface = (agent && store.where(agent)?.target?.surface) || null;
+  nextNotice = await notify(title, said, surface, nextNotice);
+  for (const [res, v] of clients) if (v === LIVE) res.write(toast(`${title}: ${said}`));
+  broadcast();
+  return { status: 200, body: { todo: n ? (todos.get(n.todo.id) ?? null) : null, place: n?.place ?? 0, of: n?.of ?? 0, said } };
 }
 
 async function fire(v: View, fromCmux = false, client = ""): Promise<string> {
@@ -393,7 +427,7 @@ async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer
 }
 
 // Every change to the to-do list goes through these two, so each lands in the events log with what made it.
-function logTodo(t: ListedTodo, op: "create" | "edit" | "tick" | "reopen" | "delete", changed: string[], by: By, caller: Caller | null) {
+function logTodo(t: ListedTodo, op: "create" | "edit" | "tick" | "reopen" | "activate" | "delete", changed: string[], by: By, caller: Caller | null) {
   events.record({ type: "todo", op, todo: t.id, agent: t.agentId, text: t.text, changed, by, caller });
 }
 function makeTodo(change: TodoChange, by: By, caller: Caller | null): ListedTodo | undefined {
@@ -472,8 +506,19 @@ function react(view: ViewAgent[]) {
     reacted = events.last();
     for (const e of fresh) {
       if (e.type === "dialog.close") {
-        for (const t of todos.list()) if (t.order !== null && t.kind === "dialog" && t.agentId === e.agent) changeTodoBy(t.id, { done: true }, "auto:state-left", null);
-      } else if (e.type === "human-turn") pushTurn(e.agent, e.at, e.text);
+        // Its dialog todos, and the todo you started on while it asked.
+        const asked = e.at - e.ms;
+        for (const t of todos.list()) {
+          if (t.order === null || t.agentId !== e.agent) continue;
+          if (t.kind === "dialog" || (t.activeAt !== null && t.activeAt >= asked)) changeTodoBy(t.id, { done: true }, "auto:state-left", null);
+        }
+      } else if (e.type === "human-turn") {
+        pushTurn(e.agent, e.at, e.text);
+        // A prompt you typed in the active todo's session, after you started on it, answers it.
+        const typed = e.typedAt ?? e.at;
+        const t = todos.list().find((x) => x.order !== null && x.activeAt !== null && x.agentId === e.agent && x.kind !== "external");
+        if (t && t.activeAt !== null && t.activeAt < typed) changeTodoBy(t.id, { done: true }, "auto:human-turn", null);
+      }
     }
     const madeSince = (agent: string, at: number) =>
       events.query({ types: new Set(["todo"]), agent, since: at - 1, limit: Infinity }).events.some((x) => x.type === "todo" && x.op === "create" && x.by === "auto:dialog");
@@ -519,7 +564,7 @@ function pushTurn(agent: string, at: number, text: string) {
   if (!a || a.manager || agent === target?.id) return;
   const linked = todos.list().filter((t) => t.order !== null && t.agentId === agent && t.createdAt < at).map((t) => t.createdAt);
   const recent = events.query({ agent, since: at - settings.triggerHorizonH * 3600_000, limit: Infinity }).events
-    .filter((e) => e.at < at && ((e.type === "click" && e.via === "todo") || (e.type === "wait.start" && target && e.caller?.agent === target.id)))
+    .filter((e) => e.at < at && ((e.type === "click" && (e.via === "todo" || e.via === "next")) || (e.type === "wait.start" && target && e.caller?.agent === target.id)))
     .map((e) => e.at);
   if (!linked.length && !recent.length) return;
   const trigger = Math.max(...linked, ...recent);
@@ -684,6 +729,7 @@ const server = createServer(async (req, res) => {
       if (!localHost(req)) { res.writeHead(403).end(); return; }
       if (req.method === "GET" && !todo[1]) return sendJson(res, { status: 200, body: { now: Date.now(), todos: todos.list() } });
       const id = todo[1] === undefined ? undefined : decodeURIComponent(todo[1]);
+      if (id === "next" && req.method === "POST" && !req.headers.origin) return sendJson(res, await nextUp());
       if (req.headers.origin || !(req.method === "POST" || (req.method === "DELETE" && id))) { res.writeHead(req.headers.origin ? 403 : 405).end(); return; }
       return sendJson(res, await changeTodo(req, id));
     }
@@ -704,7 +750,8 @@ const server = createServer(async (req, res) => {
       const fromCmux = url.searchParams.get("from") === "cmux";
       const client = clientOf(url);
       const via = url.searchParams.get("via");
-      if (action === "jump" && a) {
+      if (action === "start" && a) text = await startOn(v, a, "todo", fromCmux, client);
+      else if (action === "jump" && a) {
         if (!v.demo) events.record({ type: "click", via: isVia(via) ? via : "desk", agent: a, client });
         text = await jump(v, a, fromCmux);
       } else if (action === "fire") text = await fire(v, fromCmux, client);

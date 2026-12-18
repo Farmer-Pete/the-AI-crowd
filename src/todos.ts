@@ -9,9 +9,9 @@ import { dirname } from "node:path";
 import type { Flag, ListedTodo, Todo, TodoKind } from "./types.ts";
 
 const TEXT_MAX = 160, ORDER_MAX = 999, DETAIL_MAX = 16 * 1024, WHO_MAX = 100;
-// The page shows a done todo, ticked, for this long after it's ticked, long enough to see it and catch a
-// mistaken tick, then stops showing it. The record stays: the API lists it, and it can be reopened.
-export const DONE_SHOWN_MS = 5 * 60_000;
+// The page's Done group holds the todos ticked in the last day, closed unless you open it. Older ones leave
+// the page. The record stays: the API lists it, and it can be reopened.
+export const DONE_SHOWN_MS = 24 * 60 * 60_000;
 // A todo's text is the action: a verb of up to three words, a colon, then what to act on.
 // "Answer: JSON or table?", "Set: SEG-657 story points", "Allow or deny: Bash gh pr merge 737".
 const ACTION = /^\p{Lu}[\p{L}'-]*(?: [\p{L}'-]+){0,2}: \S/u;
@@ -84,18 +84,30 @@ export function parseTodo(body: unknown, old?: Todo): TodoChange | { error: stri
   return out;
 }
 
+// Where the next-todo key goes: the open todo after the active one, in list order, round to the first after
+// the last. So a todo you skip stays open and comes back. A wait on someone else (external) isn't yours to
+// act on, so the key passes it by. With no active todo, it starts at the first.
+export function nextTodo(list: ListedTodo[]): { todo: ListedTodo; place: number; of: number } | undefined {
+  const mine = list.filter((t) => t.order !== null && t.kind !== "external");
+  const place = (mine.findIndex((t) => t.activeAt !== null) + 1) % mine.length;
+  const todo = mine[place];
+  return todo && { todo, place: place + 1, of: mine.length };
+}
+
 // A saved todo from the file, or undefined if it doesn't meet the rules a new todo must meet. There is no
 // older format: the server drops such a todo when it starts, and the manager that keeps it adds it again.
 function revive(x: unknown): Todo | undefined {
   if (typeof x !== "object" || x === null) return undefined;
   const t = x as Record<string, unknown>;
   if (typeof t.id !== "string" || typeof t.done !== "boolean" || typeof t.createdAt !== "number" || typeof t.updatedAt !== "number") return undefined;
+  if (t.activeAt !== null && typeof t.activeAt !== "number") return undefined;
   const f = parseTodo({ text: t.text, agentId: t.agentId, kind: t.kind, detail: t.detail, waitingOn: t.waitingOn });
   if ("error" in f || f.text === undefined || f.agentId === undefined || f.kind === undefined) return undefined;
   return {
     id: t.id, text: f.text, agentId: f.agentId, kind: f.kind, detail: f.detail ?? null,
     waitingOn: f.waitingOn ? { who: f.waitingOn.who, since: f.waitingOn.since ?? t.createdAt } : null,
     done: t.done, createdAt: t.createdAt, updatedAt: t.updatedAt, doneAt: typeof t.doneAt === "number" ? t.doneAt : null,
+    activeAt: t.activeAt,
   };
 }
 
@@ -148,7 +160,7 @@ export function createTodos(path: string, clock: () => number = Date.now) {
     if (c.kind !== undefined) t.kind = c.kind;
     if (c.detail !== undefined) t.detail = c.detail;
     if (c.waitingOn !== undefined) t.waitingOn = c.waitingOn && { who: c.waitingOn.who, since: c.waitingOn.since ?? now };
-    if (c.done !== undefined && c.done !== t.done) { t.done = c.done; t.doneAt = c.done ? now : null; }
+    if (c.done !== undefined && c.done !== t.done) { t.done = c.done; t.doneAt = c.done ? now : null; t.activeAt = null; }
     if (c.order !== undefined && !t.done) moveTo(t, c.order);
     t.updatedAt = now;
   }
@@ -156,7 +168,7 @@ export function createTodos(path: string, clock: () => number = Date.now) {
   // A new todo goes last, unless the change gives it an order.
   function add(c: TodoChange): ListedTodo | undefined {
     const now = clock();
-    const t: Todo = { id: randomUUID(), text: c.text ?? "", agentId: null, kind: "ask", detail: null, waitingOn: null, done: false, createdAt: now, updatedAt: now, doneAt: null };
+    const t: Todo = { id: randomUUID(), text: c.text ?? "", agentId: null, kind: "ask", detail: null, waitingOn: null, done: false, createdAt: now, updatedAt: now, doneAt: null, activeAt: null };
     todos.push(t);
     apply(t, c);
     save();
@@ -167,6 +179,16 @@ export function createTodos(path: string, clock: () => number = Date.now) {
     const t = todos.find((x) => x.id === id);
     if (!t) return undefined;
     apply(t, c);
+    save();
+    return listed(id);
+  }
+
+  // Makes one open todo the one you're on, and no other.
+  function activate(id: string): ListedTodo | undefined {
+    const t = todos.find((x) => x.id === id && !x.done);
+    if (!t) return undefined;
+    const now = clock();
+    for (const x of todos) x.activeAt = x === t ? now : null;
     save();
     return listed(id);
   }
@@ -185,5 +207,5 @@ export function createTodos(path: string, clock: () => number = Date.now) {
     return t?.order ? { todo: t.id, rank: t.order, reason: t.text } : undefined;
   }
 
-  return { list, get: listed, add, update, remove, flagOf, saved: () => writing };
+  return { list, get: listed, add, update, activate, remove, flagOf, saved: () => writing };
 }

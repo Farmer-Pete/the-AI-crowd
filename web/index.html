@@ -101,11 +101,11 @@
   .todos-toggle:hover .chev, .todos-toggle:focus-visible .chev { color: #e2bdff; }
   .todos-toggle .chev { display: inline-block; width: 12px; font: 600 14px/1 var(--mono); transition: transform .15s; }
   .todos-toggle .open-count { font: 600 12px/1 var(--mono); letter-spacing: 0; color: #1c1024; background: var(--flag); padding: 2px 6px; border-radius: 2px; }
-  body.todos-closed .todos ol, body.todos-closed .todos h2 small { display: none; }
+  body.todos-closed .todos ol, body.todos-closed .todos h2 small, body.todos-closed .todos .group, body.todos-closed .done-toggle { display: none; }
   body.todos-closed .todos h2 { margin: 0; }
   body.todos-closed .todos-toggle .chev { transform: rotate(-90deg); }
   .todos ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-  .todo { display: flex; align-items: baseline; gap: 2px 10px; padding: 4px 8px; border-radius: 3px; }
+  .todo { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 4px 8px; border-radius: 3px; }
   .todo .rank { margin-right: 0; flex: none; }
   .todo .text { font-weight: 600; }
   .todo .for { color: var(--muted); font-size: 12px; }
@@ -116,8 +116,26 @@
   .todo .kind.dialog { color: #1a0f0d; background: var(--urgent); }
   .todo .kind.external { color: #9fd3c7; border: 1px solid #3d6b61; }
   .todo.linked { cursor: pointer; } .todo.linked:hover { background: #c77dff1f; } .todo.linked .for { color: #e2bdff; }
+  .todo[data-todo] { cursor: pointer; } .todo[data-todo]:hover { background: #c77dff14; }
   .todo.done { color: var(--muted); } .todo.done .text { font-weight: 400; text-decoration: line-through; }
   .todo.done .rank { background: #3a3340; color: var(--muted); }
+  /* The active todo, the one you're on: first, outlined, with its detail open under it. */
+  .todo.active { background: #c77dff24; box-shadow: inset 3px 0 0 var(--flag); padding: 8px 10px; }
+  .todo.active .text { color: #fff; }
+  .todo .detail { flex-basis: 100%; margin: 6px 0 2px; padding: 8px 10px; background: #120d16; border: 1px solid #3a2d45; border-radius: 3px;
+    font-size: 13px; line-height: 1.45; color: #d8d2c4; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
+  .todo .detail p, .todo .detail ul, .todo .detail pre { margin: 0 0 6px; } .todo .detail > :last-child { margin-bottom: 0; }
+  .todo .detail ul { padding-left: 18px; } .todo .detail pre { white-space: pre-wrap; font: 12px/1.4 var(--mono); }
+  .todo .detail code { font: 12px var(--mono); background: #2a2232; padding: 0 3px; border-radius: 2px; }
+  /* Waits on other people, and the Done group, which stays closed until you open it (done-open on <body>). */
+  .todos .group { font: 600 12px/1 var(--mono); letter-spacing: .06em; color: #9fd3c7; margin: 10px 0 4px 8px; }
+  .done-toggle { display: flex; align-items: baseline; gap: 8px; margin: 8px 0 0; background: none; border: none; padding: 2px 8px;
+    font: 600 12px/1 var(--mono); letter-spacing: .06em; color: var(--muted); cursor: pointer; text-align: left; }
+  .done-toggle:hover, .done-toggle:focus-visible { color: var(--text); }
+  .done-toggle .chev { display: inline-block; width: 12px; transform: rotate(-90deg); transition: transform .15s; }
+  .done-toggle small { font-weight: 400; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .todos .done-list { display: none; margin-top: 4px; }
+  body.done-open .todos .done-list { display: grid; } body.done-open .done-toggle .chev { transform: none; }
   /* The team line's counts, in the colors of the manager's monitor dots. */
   .act { font-weight: 600; white-space: nowrap; }
   .act::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; background: currentColor; vertical-align: 1px; }
@@ -141,7 +159,7 @@
     .infobar { display: none; }
     /* Each todo in two columns: its #n, then its text with the session under it. */
     .todos { padding: 8px 12px 10px; } .todos h2 small { display: none; }
-    .todo { display: grid; grid-template-columns: auto minmax(0, 1fr); padding: 3px 4px; } .todo .for, .todo .kind { grid-column: 2; justify-self: start; }
+    .todo { display: grid; grid-template-columns: auto minmax(0, 1fr); padding: 3px 4px; } .todo .for, .todo .kind { grid-column: 2; justify-self: start; } .todo .detail { grid-column: 1 / -1; }
     /* One line only: items that don't fit wrap onto a second row, which the fixed height hides. */
     .keys-hint { display: flex; flex-wrap: wrap; gap: 0 12px; height: 31px; overflow: hidden; padding: 0 12px; font-size: 11px; line-height: 31px; color: var(--muted); border-bottom: 1px solid var(--line); }
     .keys-hint span { white-space: nowrap; }

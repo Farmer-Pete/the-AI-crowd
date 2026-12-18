@@ -102,6 +102,21 @@ export async function agentMessage(surface: string, from: string, text: string):
   }
 }
 
+// Posts a cmux notification, a banner plus an entry in cmux's list, on the given surface or else on the
+// server's own, and dismisses the one it replaces, so the list holds one at a time. Its id, or null when
+// cmux couldn't post it.
+export async function notify(title: string, body: string, surface: string | null, replaces: string | null): Promise<string | null> {
+  if (replaces && ID.test(replaces)) await cmux(["dismiss-notification", "--id", replaces]).catch(() => undefined);
+  try {
+    const on = surface && ID.test(surface) ? ["--surface", surface] : [];
+    const out: unknown = JSON.parse(await cmux(["notify", "--title", title, "--body", body, ...on, "--json"]));
+    const id = typeof out === "object" && out !== null ? (out as { id?: unknown }).id : undefined;
+    return typeof id === "string" ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 // Messages cmux holds for the agent in a surface, not delivered yet: how many, and when the oldest was
 // sent, in epoch ms. A session's transcript can't see these. null when cmux can't say.
 export async function heldMessages(surface: string): Promise<{ queued: number; oldestAt: number | null } | null> {

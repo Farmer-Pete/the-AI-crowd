@@ -172,17 +172,19 @@ export function demoAgents(now: number, only?: Set<string>): Agent[] {
   });
 }
 
-// The demo's to-do list: one todo per flagged desk, at its rank, then one not tied to a session, one
-// waiting on another team, and one done a minute ago, so it's always still showing. Built from the desks
-// on show, so ?only= keeps the list in step with the office.
+// The demo's to-do list: one todo per flagged desk, at its rank, then one not tied to a session, which is
+// the active one with its detail open, one waiting on another team, and one done a minute ago. Built from
+// the desks on show, so ?only= keeps the list in step with the office.
 const todo = (id: string, text: string, agentId: string | null, order: number | null, doneAt: number | null = null, waitingOn: WaitingOn | null = null): ListedTodo =>
-  ({ id, text, agentId, kind: waitingOn ? "external" : "ask", detail: null, waitingOn, done: doneAt !== null, createdAt: BOOT, updatedAt: BOOT, doneAt, order });
+  ({ id, text, agentId, kind: waitingOn ? "external" : "ask", detail: null, waitingOn, done: doneAt !== null, createdAt: BOOT, updatedAt: BOOT, doneAt, activeAt: null, order });
+const CERT_DETAIL = "The staging certificate expires **Friday 09:00 UTC**. Renew it in the cloud console:\n\n" +
+  "- Certificates, `staging.example.dev`, Renew\n- Then check the load balancer picked it up";
 
 export function demoTodos(agents: Agent[], now: number): ListedTodo[] {
   const linked = agents.flatMap((a) => (a.flag ? [todo(a.flag.todo, a.flag.reason, a.id, a.flag.rank)] : [])).toSorted((x, y) => (x.order ?? 0) - (y.order ?? 0));
   return [
     ...linked,
-    todo("todo-cert", "Renew: the staging TLS certificate before Friday", null, (linked.at(-1)?.order ?? 0) + 1),
+    { ...todo("todo-cert", "Renew: the staging TLS certificate before Friday", null, (linked.at(-1)?.order ?? 0) + 1), detail: CERT_DETAIL, activeAt: BOOT },
     todo("todo-legal", "Hear back: legal on the license wording", null, (linked.at(-1)?.order ?? 0) + 2, null, { who: "Legal", since: now - 3 * 3600_000 }),
     todo("todo-refunds", "Tell: the payments team the refund fix ships today", null, null, now - 60_000),
   ];

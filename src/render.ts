@@ -64,30 +64,70 @@ export function renderList(view: ViewAgent[], now: number): string {
   return `<div id="list"><table><thead><tr><th>SESSION</th><th>NOW · ASKS · RESULT</th><th>STATE</th><th>WAITING</th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-// Your to-do list, above the office: open todos in order, then the ones done in the last 5 minutes, ticked.
-// A todo linked to a session names it, and a click jumps there (the page reads data-id, as on a row).
-// An open todo with nowhere to jump says why: its session has ended, or it was made with no session.
-// A dialog todo is tagged, an external one names who you wait on and for how long, and the detail shows
-// on hover.
-// The header is a button that opens and closes the list. The page keeps that choice (see office.ts),
-// and the header always shows the open count, so a closed list hides nothing new.
+// A safe part of markdown for a todo's detail: paragraphs, "- " lists, ``` code blocks, `code` and **bold**.
+// Each line is escaped first, so the only tags in the result are the ones added here.
+export function md(src: string): string {
+  const out: string[] = [];
+  let para: string[] = [], list: string[] = [], code: string[] | null = null;
+  const inline = (s: string) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  const flush = () => {
+    if (para.length) out.push(`<p>${para.map(inline).join(" ")}</p>`);
+    if (list.length) out.push(`<ul>${list.map((l) => `<li>${inline(l)}</li>`).join("")}</ul>`);
+    para = [];
+    list = [];
+  };
+  for (const line of src.split("\n")) {
+    const fence = line.trim().startsWith("```");
+    if (code) {
+      if (fence) { out.push(`<pre>${code.map(esc).join("\n")}</pre>`); code = null; } else code.push(line);
+    } else if (fence) { flush(); code = []; }
+    else if (/^\s*[-*] /.test(line)) { if (para.length) flush(); list.push(line.replace(/^\s*[-*] /, "")); }
+    else if (!line.trim()) flush();
+    else { if (list.length) flush(); para.push(line.trim()); }
+  }
+  if (code) out.push(`<pre>${code.map(esc).join("\n")}</pre>`);
+  flush();
+  return out.join("");
+}
+
+// Your to-do list, above the office. The active todo, the one you clicked or the next-todo key picked,
+// comes first with its detail open. Then the other open todos in order, then the waits on other people,
+// then a Done group with the todos ticked in the last day, closed unless you open it.
+// A click on an open todo makes it the active one, and jumps to its session when it has one (the page
+// reads data-todo). An open todo with nowhere to jump says why: its session has ended, or it was made with
+// no session. A dialog todo is tagged, an external one names who you wait on and for how long.
+// The header is a button that opens and closes the list. The page keeps that choice, and the Done group's,
+// on <body> (see office.ts), and the header always shows the open count, so a closed list hides nothing new.
 export function renderTodos(todos: ListedTodo[], view: ViewAgent[], now: number): string {
   const open = todos.filter((t) => t.order !== null);
   const done = todos.filter((t) => t.order === null && now - (t.doneAt ?? 0) < DONE_SHOWN_MS);
   if (!open.length && !done.length) return `<section id="todos" class="todos" hidden></section>`;
+  const active = open.find((t) => t.activeAt !== null);
+  const mine = open.filter((t) => t.kind !== "external" && t !== active);
+  const waits = open.filter((t) => t.kind === "external" && t !== active);
   const item = (t: ListedTodo) => {
     const a = t.agentId ? view.find((x) => x.id === t.agentId && x.state !== "ended") : undefined;
     const who = a ? `<span class="for">→ ${esc(a.title)}</span>` : t.agentId ? `<span class="for gone">its session ended</span>` :
       t.done ? "" : `<span class="for none">no session</span>`;
     const tag = t.kind === "dialog" ? `<span class="kind dialog">asks</span>` :
       t.kind === "external" && t.waitingOn ? `<span class="kind external">waiting on ${esc(t.waitingOn.who)} · ${ago(t.waitingOn.since, now)}</span>` : "";
-    const tip = t.detail ? ` title="${esc(t.detail)}"` : "";
-    return `<li class="todo${t.done ? " done" : ""}${a ? " linked" : ""}"${a ? jumpAttr(a.id) : ""}>${rank(t.order ?? "✓")}<span class="text"${tip}>${esc(t.text)}</span>${tag}${who}</li>`;
+    const isActive = t === active;
+    const tip = t.detail && !isActive ? ` title="${esc(t.detail)}"` : "";
+    const click = !t.done && SAFE_ID.test(t.id) ? ` data-todo="${t.id}"` : "";
+    const detail = isActive && t.detail ? `<div class="detail">${md(t.detail)}</div>` : "";
+    const cls = `todo${t.done ? " done" : ""}${a ? " linked" : ""}${isActive ? " active" : ""}`;
+    return `<li class="${cls}"${click}>${rank(t.order ?? "✓")}<span class="text"${tip}>${esc(t.text)}</span>${tag}${who}${detail}</li>`;
   };
+  const latest = done[0];
+  const doneGroup = latest ? `<button type="button" class="done-toggle" data-act="toggle-done"><span class="chev">▾</span>DONE ` +
+    `<span class="n">${done.length}</span><small>last: ${esc(latest.text)} · ${ago(latest.doneAt ?? now, now)} ago</small></button>` +
+    `<ol class="done-list">${done.map(item).join("")}</ol>` : "";
   return `<section id="todos" class="todos"><h2><button type="button" class="todos-toggle" data-act="toggle-todos">` +
     `<span class="chev">▾</span>YOUR TO-DO LIST<span class="open-count">${open.length} open</span></button>` +
-    `<small>from your manager. Click one with a session to jump there.</small></h2>` +
-    `<ol>${[...open, ...done].map(item).join("")}</ol></section>`;
+    `<small>from your manager. Click one to start on it.</small></h2>` +
+    `<ol>${[...(active ? [active] : []), ...mine].map(item).join("")}</ol>` +
+    (waits.length ? `<h3 class="group">WAITING ON OTHERS</h3><ol>${waits.map(item).join("")}</ol>` : "") +
+    doneGroup + `</section>`;
 }
 
 export function renderChips(view: ViewAgent[], todos: ListedTodo[], settings: Settings): string {

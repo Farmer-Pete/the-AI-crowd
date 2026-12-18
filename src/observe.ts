@@ -10,7 +10,7 @@ import type { State, ViewAgent } from "./types.ts";
 
 // What the registry read saw of a session beyond its state: the latest prompt you typed in it, how many
 // messages wait in its queue, and whether its terminal is cmux's active one.
-export type Seen = { promptUuid?: string; promptText?: string; queued?: number; active?: boolean };
+export type Seen = { promptUuid?: string; promptAt?: number; promptText?: string; queued?: number; active?: boolean };
 
 // A session as the last look saw it. state and queued are null when unknown, as after a restart until
 // the first look, so that look logs no change it can't vouch for.
@@ -71,7 +71,7 @@ export function createObserver(events: Events, clock: () => number = Date.now) {
       if (before && before.queued !== null && queued > before.queued) events.record({ type: "queue", agent: a.id, depth: queued, state: a.state, blocked: URGENT.has(a.state) });
       if (s.promptUuid && !prompts.has(s.promptUuid)) {
         prompts.add(s.promptUuid);
-        events.record({ type: "human-turn", agent: a.id, uuid: s.promptUuid, text: s.promptText ?? "" });
+        events.record({ type: "human-turn", agent: a.id, uuid: s.promptUuid, text: s.promptText ?? "", ...(s.promptAt && { typedAt: s.promptAt }) });
       }
       // A state that didn't change keeps its since: the one the log knows from before a restart.
       last.set(a.id, { state: a.state, since: before?.state === a.state ? before.since : a.since, queued, title: a.title, cwd: a.cwd });

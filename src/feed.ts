@@ -23,7 +23,7 @@ export function took(ms: number): string {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
-const TODO_WORDS = { create: "New todo", edit: "Todo changed", tick: "Todo done", reopen: "Todo reopened", delete: "Todo deleted" };
+const TODO_WORDS = { create: "New todo", edit: "Todo changed", tick: "Todo done", reopen: "Todo reopened", activate: "Started on", delete: "Todo deleted" };
 const SPAWN_WORDS = { start: "is starting", "folder-trust": "waits for you to trust its folder", registered: "started", timeout: "never started" };
 
 // One line for an event, or null for one the feed leaves out.

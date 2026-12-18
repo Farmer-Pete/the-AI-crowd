@@ -59,8 +59,9 @@ function post(path: string) {
 const IN_CMUX = Boolean((window as { webkit?: { messageHandlers?: unknown } }).webkit?.messageHandlers);
 // The cmux Dock: inside cmux and narrow. NARROW_PX is defined with the office layout below.
 const inDock = () => IN_CMUX && innerWidth < NARROW_PX;
-// via: where the jump came from, for the events log: a desk, a list row, a todo, or the keyboard.
-const jump = (id: string, via: "desk" | "row" | "todo" | "key") => post(`/api/jump/${encodeURIComponent(id)}?via=${via}${IN_CMUX ? "&from=cmux" : ""}`);
+// via: where the jump came from, for the events log: a desk, a list row, or the keyboard. A todo click
+// goes to /api/start instead, which marks the todo active as well.
+const jump = (id: string, via: "desk" | "row" | "key") => post(`/api/jump/${encodeURIComponent(id)}?via=${via}${IN_CMUX ? "&from=cmux" : ""}`);
 
 // ============================================================================
 // Characters: seeded from the session id, drawn in code at 32x32-ish
@@ -855,21 +856,30 @@ document.addEventListener("click", async (e) => {
   if (act === "settings") dlg.showModal();
   if (act === "close-settings") dlg.close();
   if (act === "dismiss-hooks") post("/api/settings/hooksDismissed/true");
-  if (act === "toggle-todos") setTodosClosed(!document.body.classList.contains("todos-closed"));
+  if (act === "toggle-todos") setTodosClosed(!document.body.classList.contains(TODOS_CLOSED.cls));
+  if (act === "toggle-done") keep(DONE_OPEN, !document.body.classList.contains(DONE_OPEN.cls));
   if (act === "test-sound") { await unlockAudio(); ring(button?.dataset.state ?? ""); }
 });
 
-// The to-do list's open or closed state is this browser's own choice, kept in localStorage. It lives as a
-// class on <body>, which the server's patches never replace, so a new todo never reopens the list.
-// Its header count still changes. Storage can throw (a private window), so the class works without it.
-const TODOS_CLOSED_KEY = "the-ai-crowd.todos-closed";
-function setTodosClosed(closed: boolean) {
-  document.body.classList.toggle("todos-closed", closed);
-  post(`/api/view/${closed ? "todos-close" : "todos-open"}`);
-  try { localStorage.setItem(TODOS_CLOSED_KEY, closed ? "1" : "0"); } catch { /* not saved; this page still remembers */ }
+// Whether the to-do list is closed, and whether its Done group is open, are this browser's own choices,
+// kept in localStorage. Each lives as a class on <body>, which the server's patches never replace, so a
+// new todo never reopens the list. Its header count still changes. Storage can throw (a private window),
+// so the class works without it.
+type Kept = { cls: string; key: string; toggle: string };
+const TODOS_CLOSED: Kept = { cls: "todos-closed", key: "the-ai-crowd.todos-closed", toggle: ".todos-toggle" };
+const DONE_OPEN: Kept = { cls: "done-open", key: "the-ai-crowd.done-open", toggle: ".done-toggle" };
+function keep(k: Kept, on: boolean) {
+  document.body.classList.toggle(k.cls, on);
+  try { localStorage.setItem(k.key, on ? "1" : "0"); } catch { /* not saved; this page still remembers */ }
   decorateList();
 }
-try { document.body.classList.toggle("todos-closed", localStorage.getItem(TODOS_CLOSED_KEY) === "1"); } catch { /* starts open */ }
+function setTodosClosed(closed: boolean) {
+  post(`/api/view/${closed ? "todos-close" : "todos-open"}`);
+  keep(TODOS_CLOSED, closed);
+}
+for (const k of [TODOS_CLOSED, DONE_OPEN]) {
+  try { document.body.classList.toggle(k.cls, localStorage.getItem(k.key) === "1"); } catch { /* starts as the page draws it */ }
+}
 
 // The server renders <img data-portrait="id">; the browser draws the face. Datastar morphs the
 // list every second, so a MutationObserver redraws faces and re-marks the picked row before paint.
@@ -882,9 +892,10 @@ function decorateList() {
     const on = picked?.kind === "row" && r.dataset.id === picked.id;
     if (r.classList.contains("selected") !== on) r.classList.toggle("selected", on);
   });
-  const expanded = String(!document.body.classList.contains("todos-closed"));
-  const toggle = document.querySelector(".todos-toggle");
-  if (toggle && toggle.getAttribute("aria-expanded") !== expanded) toggle.setAttribute("aria-expanded", expanded);
+  for (const [k, expanded] of [[TODOS_CLOSED, !document.body.classList.contains(TODOS_CLOSED.cls)], [DONE_OPEN, document.body.classList.contains(DONE_OPEN.cls)]] as const) {
+    const toggle = document.querySelector(k.toggle);
+    if (toggle && toggle.getAttribute("aria-expanded") !== String(expanded)) toggle.setAttribute("aria-expanded", String(expanded));
+  }
 }
 new MutationObserver(decorateList).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "data-portrait", "class"] });
 
@@ -935,13 +946,14 @@ addEventListener("keydown", (e) => {
     jump(boss.id, "key");
   }
 });
-// A click on a list row, or on a todo linked to a session, jumps to that session and ends any keyboard pick.
+// A click on a list row jumps to that session. A click on an open todo starts you on it: it becomes the
+// active todo, and the server jumps to its session when it has one. Either ends any keyboard pick.
 document.addEventListener("click", (e) => {
-  const hit = targetElement(e)?.closest<HTMLElement>("tr.row[data-id], li.todo[data-id]");
-  const id = hit?.dataset.id;
-  if (id === undefined) return;
+  const hit = targetElement(e)?.closest<HTMLElement>("tr.row[data-id], li.todo[data-todo]");
+  if (!hit) return;
   select(undefined);
-  jump(id, hit?.matches("li.todo") ? "todo" : "row");
+  if (hit.dataset.todo) post(`/api/start/${encodeURIComponent(hit.dataset.todo)}${IN_CMUX ? "?from=cmux" : ""}`);
+  else if (hit.dataset.id) jump(hit.dataset.id, "row");
 });
 
 // The events log records when this page comes into view and goes out of it, such as the Dock shown or hidden.
