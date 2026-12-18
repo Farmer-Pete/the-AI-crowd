@@ -129,7 +129,7 @@ A click on an open todo starts you on it: it becomes the active todo, the only o
 - you type a prompt in its session after you started on it (`auto:human-turn`), or
 - its session was asking you something when you started on it, and stops asking (`auto:state-left`).
 
-A tick you didn't mean is one click away from undone: open the DONE group, or send `"done": false`. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
+A tick you didn't mean shows in the DONE group, and `"done": false` through the API reopens it. The page can't reopen one. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
 
 A todo has:
 
