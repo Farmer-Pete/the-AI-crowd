@@ -556,8 +556,10 @@ test("an ask that outlasts the grace period becomes a todo, the manager hears of
   assert.deepEqual(message?.slice(0, 4), ["SURF-MGR", "--from", "The AI Crowd", "--"], "to the manager's pane, through its hooks");
   assert.match(message?.[4] ?? "", /"docs-1" has been asking for \d+ s: JSON or table\?\nTodo \w{8} is on the list as "Answer: JSON or table\?"/);
 
-  const inbox = await getJson<{ blocked: boolean; queued: number; cmux: { queued: number; oldestAt: number } }>("/api/agents/docs-1/inbox");
+  type Queue = { queued: number; oldestAt: number | null };
+  const inbox = await getJson<{ blocked: boolean; queued: number; transcript: Queue; cmux: Queue & { oldestAt: number } }>("/api/agents/docs-1/inbox");
   assert.deepEqual([inbox.status, inbox.body.blocked, inbox.body.queued, inbox.body.cmux.queued], [200, true, 1, 1], "cmux holds a message it can't deliver yet");
+  assert.deepEqual(inbox.body.transcript, { queued: 0, oldestAt: null }, "the transcript's queue is empty, and says so with null");
   assert.ok(Math.abs(Date.now() - 30_000 - inbox.body.cmux.oldestAt) < 5000);
 
   await hook("PostToolUse", "bystander", { ...docs, tool_name: "AskUserQuestion" });
@@ -601,7 +603,7 @@ test("your first prompt in a session you clicked a todo for goes to the manager;
   assert.equal(await pagePost(`/api/jump/${id}?via=todo&client=tab-2`), 200);
   await type("u-1", "Yes, ship 753 now");
   const sent = await until("the turn push", async () => ((await pushes()).length === 2 ? pushes() : undefined));
-  assert.match(sent[1]?.[4] ?? "", /^You typed in "fresh", which is watched: "Yes, ship 753 now"/);
+  assert.match(sent[1]?.[4] ?? "", /^A human prompt in "fresh", which is watched: "Yes, ship 753 now"/);
   await pause(2200);
   await type("u-2", "And tag it");
   await until("the third prompt", () => turns(3));

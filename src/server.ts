@@ -526,8 +526,8 @@ function pushTurn(agent: string, at: number, text: string) {
   if (pushed || pushingTurn.has(key)) return;
   pushingTurn.add(key);
   push("turn", agent, null,
-    `You typed in "${a.title}", which is watched: "${short(text, 300)}"\n` +
-    `Further prompts there go to GET /api/feed only, until a new todo, a todo click, or a wait of yours on it.`)
+    `A human prompt in "${a.title}", which is watched: "${short(text, 300)}"\n` +
+    `Later prompts there go to GET /api/feed only, until a new todo for it, a todo click, or a wait of yours on it.`)
     .finally(() => pushingTurn.delete(key));
 }
 
@@ -538,7 +538,7 @@ async function inbox(ref: string): Promise<Reply> {
   if (!("found" in f)) return notFound(f);
   const a = f.found;
   const w = store.where(a.id);
-  const transcript = w?.plumbing?.queue ? { queued: w.plumbing.queue.queued, oldestAt: w.plumbing.queue.oldestAt } : null;
+  const transcript = w?.plumbing?.queue ? { queued: w.plumbing.queue.queued, oldestAt: w.plumbing.queue.oldestAt ?? null } : null;
   const cmux = w?.target ? await heldMessages(w.target.surface) : null;
   return { status: 200, body: {
     id: a.id, name: a.name, state: a.state, since: a.since, blocked: URGENT.has(a.state as State),
