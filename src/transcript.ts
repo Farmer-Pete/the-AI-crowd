@@ -18,8 +18,7 @@ type ToolUse = { id: string; name: string; input: Rec; pending: boolean };
 // shells are left out: they only listen, and what they listen for may be CI, a reviewer, or you.
 export type Task = { id: string; label: string; at: number };
 // promptAt: when you last typed a prompt (a "user" record or a queued_command attachment with origin.kind
-// "human"); promptUuid and promptText
-// are that record's uuid and the start of what you typed.
+// "human"); promptUuid and promptText are that record's uuid and the start of what you typed.
 // shells: background shells still running, labeled with the description Claude gave the command.
 // model: the model of the latest reply. branch: the git branch of the latest record.
 // queued: messages waiting in the session's queue for its next step; oldestQueuedAt: when the oldest joined it.
