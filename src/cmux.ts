@@ -15,13 +15,15 @@ export type SurfaceInfo = { id: string; ref: string; type: string; title: string
 
 // A terminal surface in cmux, with the names cmux shows for it. The refs ("workspace:12") are the short
 // handles cmux commands take as well as the ids. surfaces: every tab in its workspace, this one included.
+// active: it's the surface cmux has focused, the one you'd type into.
 export type PaneInfo = Target & {
   tty: string; workspaceTitle: string; description: string; surfaceTitle: string; workspaceRef: string; surfaceRef: string; surfaces: SurfaceInfo[];
+  active: boolean;
 };
 
 type Surface = { id: string; ref?: string; type?: string; tty?: string | null; title?: string; url?: string | null };
 type Workspace = { id: string; ref?: string; title?: string; description?: string | null; panes?: { surfaces?: Surface[] }[] };
-type Tree = { windows?: { id: string; workspaces?: Workspace[] }[] };
+type Tree = { windows?: { id: string; workspaces?: Workspace[] }[]; active?: { surface_id?: string } };
 
 async function cmux(args: string[]) {
   return (await run("cmux", args, { timeout: 3000, env: { ...process.env, CMUX_QUIET: "1" } })).stdout;
@@ -41,7 +43,7 @@ export async function readPanes(): Promise<PaneInfo[]> {
         out.push({
           window: w.id, workspace: ws.id, surface: s.id, tty: s.tty,
           workspaceTitle: ws.title ?? "", description: ws.description ?? "", surfaceTitle: s.title ?? "",
-          workspaceRef: ws.ref ?? "", surfaceRef: s.ref ?? "", surfaces,
+          workspaceRef: ws.ref ?? "", surfaceRef: s.ref ?? "", surfaces, active: s.id === tree.active?.surface_id,
         });
       }
     }

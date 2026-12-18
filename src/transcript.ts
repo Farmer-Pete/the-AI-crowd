@@ -17,11 +17,14 @@ type ToolUse = { id: string; name: string; input: Rec; pending: boolean };
 // A helper the session will hear back from: a background agent or a workflow. Monitors and background
 // shells are left out: they only listen, and what they listen for may be CI, a reviewer, or you.
 export type Task = { id: string; label: string; at: number };
-// promptAt: when you last typed a prompt (a "user" record with origin.kind "human").
+// promptAt: when you last typed a prompt (a "user" record with origin.kind "human"); promptUuid and promptText
+// are that record's uuid and the start of what you typed.
 // shells: background shells still running, labeled with the description Claude gave the command.
 // model: the model of the latest reply. branch: the git branch of the latest record.
+// queued: messages waiting in the session's queue for its next step; oldestQueuedAt: when the oldest joined it.
 export type Transcript = {
-  title: string; tool?: ToolUse; lastText: string; promptAt?: number; tasks?: Task[]; shells?: Task[]; model?: string; branch?: string;
+  title: string; tool?: ToolUse; lastText: string; promptAt?: number; promptUuid?: string; promptText?: string;
+  tasks?: Task[]; shells?: Task[]; model?: string; branch?: string; queued?: number; oldestQueuedAt?: number;
 };
 
 const cache = new Map<string, Transcript & { mtimeMs: number }>();
@@ -65,7 +68,7 @@ function records(text: string): Rec[] {
 
 export function parseTail(text: string): Transcript {
   const recs = records(text);
-  return { ...latest(recs), ...openTasks(recs) };
+  return { ...latest(recs), ...openTasks(recs), ...queueOf(recs) };
 }
 
 // One message of a conversation. A user message says who sent it: you (human), another session (peer,
@@ -196,7 +199,11 @@ function latest(recs: Rec[]): Transcript {
     if (!out.model && model && model !== "<synthetic>") out.model = model;
     const content = contentOf(rec);
     if (rec.type === "user") for (const c of content) if (c.type === "tool_result") answered.add(c.tool_use_id);
-    if (!out.promptAt && rec.type === "user" && obj(rec.origin).kind === "human") out.promptAt = timeOf(rec) || undefined;
+    if (!out.promptAt && rec.type === "user" && obj(rec.origin).kind === "human") {
+      out.promptAt = timeOf(rec) || undefined;
+      out.promptUuid = str(rec.uuid);
+      out.promptText = short(promptOf(rec)?.text.trim() ?? "", 200);
+    }
     if (rec.type === "assistant") {
       const use = content.findLast((c) => c.type === "tool_use");
       if (!out.tool && use) out.tool = { id: str(use.id) ?? "", name: str(use.name) ?? "", input: obj(use.input), pending: !answered.has(use.id) };
@@ -207,6 +214,24 @@ function latest(recs: Rec[]): Transcript {
   // HEAD names no branch: the checkout is detached.
   if (out.branch === "HEAD") out.branch = undefined;
   return out;
+}
+
+// The session's message queue, oldest first. Claude Code records each change as a queue-operation:
+// enqueue adds a message, dequeue takes the oldest for the next step, remove takes a given one out
+// (such as one absorbed into the turn already running). The tail may start after an enqueue, so a
+// dequeue with nothing to take is skipped.
+function queueOf(recs: Rec[]): { queued: number; oldestQueuedAt?: number } {
+  const waiting: { at: number; content: unknown }[] = [];
+  for (const rec of recs) {
+    if (rec.type !== "queue-operation") continue;
+    if (rec.operation === "enqueue") waiting.push({ at: timeOf(rec) || 0, content: rec.content });
+    else if (rec.operation === "dequeue") waiting.shift();
+    else if (rec.operation === "remove") {
+      const i = waiting.findIndex((w) => w.content === rec.content);
+      if (i >= 0) waiting.splice(i, 1);
+    }
+  }
+  return { queued: waiting.length, oldestQueuedAt: waiting[0]?.at || undefined };
 }
 
 // Walks the records oldest first. Claude Code records each launch in the tool result's toolUseResult,

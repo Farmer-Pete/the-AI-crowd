@@ -6,12 +6,13 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GoneAgent, RosterAgent } from "./api.ts";
+import type { CrowdEvent } from "./events.ts";
 import type { Turn } from "./transcript.ts";
 import type { ListedTodo } from "./types.ts";
 
@@ -99,9 +100,9 @@ before(async () => {
   for (let i = 0; i < 50 && (await roster()).length < 2; i++) await pause(100);
 });
 
-// Starts the server on a free port with the throwaway HOME, and waits until it listens.
-async function start() {
-  const port = await freePort();
+// Starts the server with the throwaway HOME, and waits until it listens. A restart passes the same port.
+async function start(port?: number) {
+  port ??= await freePort();
   base = `http://127.0.0.1:${port}`;
   const up = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/server.ts"], {
     cwd: new URL("..", import.meta.url),
@@ -295,7 +296,7 @@ test("todos keep an order you can change, and come back in it", async () => {
 test("a todo request is checked: the todo, the session, the body, and who sends it", async () => {
   assert.equal((await todoCall("POST", "/nope", { done: true })).status, 404);
   assert.equal((await todoCall("DELETE", "/nope")).status, 404);
-  assert.match((await todoCall("POST", "", { text: "x", agentId: "nobody" })).body.error ?? "", /no session has the id "nobody"/);
+  assert.match((await todoCall("POST", "", { text: "x", agentId: "nobody" })).body.error ?? "", /agentId: No session matches "nobody"/);
   assert.match((await todoCall("POST", "", { text: "a\nb" })).body.error ?? "", /one line/);
   assert.match((await todoCall("POST", "", { agentId: "owner" })).body.error ?? "", /needs text/);
   assert.match((await todoCall("POST", "", { text: "x", rank: 1 })).body.error ?? "", /Unknown field "rank"/);
@@ -305,6 +306,107 @@ test("a todo request is checked: the todo, the session, the body, and who sends 
   assert.equal(await rawStatus("POST", "/api/todos", { "content-type": "application/json", origin: base }), 403, "not even this page may write");
   assert.equal(await rawStatus("GET", "/api/todos", { host: "evil.example" }), 403);
   assert.equal((await todoList()).length, 2, "nothing bad got in");
+});
+
+type EventsReply = { error?: string; last: number; events: CrowdEvent[] };
+const eventsOf = async (query: string) => (await getJson<EventsReply>(`/api/events?${query}`)).body.events;
+// node:http, for the Origin header a page sends with its clicks.
+function pagePost(path: string): Promise<number | undefined> {
+  return new Promise((resolve, reject) => {
+    request(base + path, { method: "POST", headers: { origin: base } }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", reject).end("{}");
+  });
+}
+
+test("the events log has a dialog from open to close, and a todo change with the session that made it", async () => {
+  await hook("PermissionRequest", "bystander", { tool_name: "Bash", tool_input: { description: "Deploy the docs" } });
+  await pause(50);
+  await hook("PostToolUse", "bystander", { tool_name: "Bash", tool_input: { description: "Deploy the docs" } });
+  const dialog = await eventsOf("type=dialog.open,dialog.close&agent=docs-1");
+  assert.deepEqual(dialog.map((e) => [e.type, "ask" in e ? e.ask : "answeredBy" in e && e.answeredBy]), [["dialog.open", "Deploy the docs?"], ["dialog.close", "unknown"]]);
+  const close = dialog[1];
+  assert.ok(close && "ms" in close && close.ms >= 50, "it knows how long the dialog waited");
+  const states = await eventsOf("type=state&agent=bystander");
+  assert.deepEqual(states.slice(-2).map((e) => "to" in e && e.to), ["permission", "working"]);
+
+  // This test's process is the owner session's pid, so its requests trace back to that session.
+  const made = (await todoCall("POST", "", { text: "Read the deploy log" })).body.todo;
+  const [logged] = (await eventsOf("type=todo")).slice(-1);
+  assert.deepEqual(logged?.type === "todo" && [logged.op, logged.todo, logged.by, logged.caller?.agent, logged.caller?.name],
+    ["create", made?.id, "api", "owner", "SEG-387 fixer"]);
+  await todoCall("POST", `/${made?.id}`, { done: true });
+  const [tick] = (await eventsOf("type=todo")).slice(-1);
+  assert.deepEqual(tick?.type === "todo" && [tick.op, tick.changed], ["tick", ["done"]]);
+  await todoCall("DELETE", `/${made?.id}`);
+
+  assert.equal((await getJson("/api/events?type=nonsense")).status, 400);
+  const page = await getJson<EventsReply>("/api/events?limit=1");
+  assert.equal(page.body.events.length, 1);
+  assert.equal(page.body.events[0]?.seq, page.body.last, "limit keeps the newest, and last is the cursor");
+  assert.deepEqual(await eventsOf(`after=${page.body.last}`), []);
+});
+
+test("the page's clicks and views go in the log, with where the click came from", async () => {
+  assert.equal(await pagePost("/api/jump/bystander?via=todo&client=tab-1"), 200);
+  assert.equal(await pagePost("/api/view/hidden?client=tab-1"), 200);
+  assert.equal(await pagePost("/api/view/todos-close?client=tab-1"), 200);
+  const page = (await eventsOf("type=click,view")).filter((e) => "client" in e && e.client === "tab-1");
+  assert.deepEqual(page.map((e) => [e.type, "via" in e ? e.via : "op" in e && e.op]), [["click", "todo"], ["view", "hidden"], ["view", "todos-close"]]);
+});
+
+test("a session can be named by its name or the start of its id, and a todo by the start of its id", async () => {
+  const last = await getJson<{ id: string }>("/api/agents/seg-387%20fixer/last");
+  assert.deepEqual([last.status, last.body.id], [200, "owner"]);
+  assert.equal((await getJson<{ id: string }>("/api/agents/byst/last")).body.id, "bystander");
+  const short = await getJson<{ error: string }>("/api/agents/own/last");
+  assert.equal(short.status, 404);
+  assert.match(short.body.error, /at least 4 characters/);
+  const waited = await waitFor("agent=docs-1&until=working&timeout=2");
+  assert.deepEqual([waited.body.reason, waited.body.agent?.id], ["matched", "bystander"]);
+  const made = (await todoCall("POST", "", { text: "Check the docs build", agentId: "docs-1", order: 0 })).body.todo;
+  assert.deepEqual([made?.agentId, made?.order], ["bystander", 1], "stored by id, and order 0 is first");
+  const moved = await todoCall("POST", `/${made?.id.slice(0, 8)}`, { order: 2 });
+  assert.deepEqual([moved.status, moved.body.todo?.order], [200, 2]);
+  await todoCall("DELETE", `/${made?.id}`);
+});
+
+test("a wait's deadline is a time, and a wait may run up to 6 hours", async () => {
+  const started = Date.now();
+  const soon = await waitFor(`agent=owner&until=question&after=now&deadline=${started + 400}`);
+  assert.equal(soon.body.reason, "timeout");
+  assert.ok(Date.now() - started >= 380 && Date.now() - started < 2000, `answered after ${Date.now() - started} ms`);
+  const long = fetch(`${base}/api/wait?agent=owner&until=question&after=now&timeout=86400`);
+  const longOne = async () => (await eventsOf("type=wait.start&agent=owner")).find((e) => "deadline" in e && e.deadline > started + 3600_000);
+  let opened = await longOne();
+  for (let i = 0; i < 30 && !opened; i++) { await pause(100); opened = await longOne(); }
+  assert.ok(opened && "deadline" in opened);
+  assert.ok(Math.abs(opened.deadline - opened.at - 6 * 3600_000) < 1000, "a day is cut to 6 hours");
+  assert.equal(opened.caller?.agent, "owner", "and the log knows who waits");
+  await hook("PreToolUse", "owner", { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Ship it?" }] } });
+  assert.equal(((await (await long).json()) as WaitReply).reason, "matched");
+  await hook("PostToolUse", "owner", { tool_name: "AskUserQuestion" });
+});
+
+test("a spawn in a folder Claude Code will ask to trust answers at once, and a todo asks you to trust it", async () => {
+  const work = join(home, "work");
+  await writeFile(join(home, ".claude.json"), line({ projects: { [work]: { hasTrustDialogAccepted: false } } }));
+  try {
+    const { status, body } = await postSpawn({ name: "trust me", cwd: join(work, "api") });
+    const reply = body as SpawnReply & { blocked?: string; todo?: ListedTodo };
+    assert.equal(status, 202, JSON.stringify(body));
+    assert.equal(reply.blocked, "folder-trust");
+    assert.match(reply.todo?.text ?? "", /^Trust the folder .*work\/api in the new session "trust me"$/);
+    // The fake claude registers at once, as if you'd answered the prompt. Its todo ticks itself.
+    let todo = (await todoList()).find((t) => t.id === reply.todo?.id);
+    for (let i = 0; i < 50 && !todo?.done; i++) { await pause(100); todo = (await todoList()).find((t) => t.id === reply.todo?.id); }
+    assert.equal(todo?.done, true);
+    const steps = (await eventsOf("type=spawn")).filter((e) => "session" in e && e.session === reply.sessionId);
+    assert.deepEqual(steps.map((e) => "op" in e && e.op), ["start", "folder-trust", "registered"]);
+    const ticked = (await eventsOf("type=todo")).filter((e) => "todo" in e && e.todo === todo?.id).map((e) => "by" in e && e.by);
+    assert.deepEqual(ticked, ["auto:spawn", "auto:spawn-registered"]);
+    await todoCall("DELETE", `/${todo?.id}`);
+  } finally {
+    await rm(join(home, ".claude.json"));
+  }
 });
 
 test("a session that ends is listed as gone, and a wait on it says gone", async () => {
@@ -334,4 +436,27 @@ test("the to-do list and its flags survive a restart", async () => {
   for (let i = 0; i < 50 && !(await findIn("bystander")); i++) await pause(100);
   assert.deepEqual(await todoList(), saved);
   assert.equal((await findIn("bystander"))?.flag?.reason, "Approve the docs deploy");
+});
+
+test("a wait retried across a restart still answers, and the log says the first try was dropped", async () => {
+  const port = Number(new URL(base).port);
+  const deadline = Date.now() + 30_000;
+  const curl = spawn("curl", ["--silent", "--retry", "30", "--retry-delay", "1", "--retry-connrefused", "--retry-all-errors",
+    `${base}/api/wait?agent=bystander&until=question&after=${Date.now()}&deadline=${deadline}`], { stdio: ["ignore", "pipe", "ignore"] });
+  let out = "";
+  curl.stdout.on("data", (d: Buffer) => { out += d.toString(); });
+  const exited = new Promise<number | null>((resolve) => curl.on("exit", resolve));
+  await pause(400);
+  server?.kill();
+  await start(port);
+  await pause(1500);
+  await hook("PreToolUse", "bystander", { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Rebuild the docs?" }] } });
+  assert.equal(await exited, 0);
+  const answer = JSON.parse(out) as WaitReply;
+  assert.deepEqual([answer.reason, answer.state], ["matched", "question"]);
+  const ends = await eventsOf("type=wait.end&agent=bystander");
+  assert.deepEqual(ends.slice(-2).map((e) => "reason" in e && e.reason), ["dropped", "matched"]);
+  const servers = await eventsOf("type=server");
+  assert.deepEqual(servers.slice(-2).map((e) => "op" in e && e.op), ["stop", "start"]);
+  assert.ok((await readdir(join(home, ".config", "the-ai-crowd", "events"))).length >= 1, "the log is on disk");
 });

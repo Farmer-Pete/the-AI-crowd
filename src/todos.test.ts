@@ -27,6 +27,8 @@ test("todos go last unless given a place, and move when given a new one", async 
   assert.deepEqual(texts(todos.list()), ["1 C", "2 B", "3 A"]);
   todos.update(a?.id ?? "", { order: 99 });
   assert.deepEqual(texts(todos.list()), ["1 C", "2 B", "3 A"], "past the end means last");
+  todos.update(a?.id ?? "", { order: 0 });
+  assert.deepEqual(texts(todos.list()), ["1 A", "2 C", "3 B"], "0 means first, as 1 does");
   await cleanup(todos);
 });
 
@@ -88,7 +90,7 @@ test("a change is checked before it reaches the list", () => {
   assert.match(error({}, false), /at least one/);
   assert.match(error({ text: "x".repeat(161) }), /one line/);
   assert.match(error({ text: "a\nb" }), /one line/);
-  assert.match(error({ text: "x", order: 0 }), /order is a whole number/);
+  assert.match(error({ text: "x", order: -1 }), /order is a whole number/);
   assert.match(error({ text: "x", order: 1.5 }), /order is a whole number/);
   assert.match(error({ text: "x", agentId: 5 }), /agentId/);
   assert.match(error({ text: "x", done: "yes" }), /done is true or false/);

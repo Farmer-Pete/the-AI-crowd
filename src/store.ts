@@ -37,7 +37,11 @@ export type Pane = { surface?: string; workspace?: string };
 
 // What another program needs to reach a session, from the registry, ps, and the transcript.
 // name is Claude Code's name for the session, the address other sessions send messages to.
-export type Plumbing = { name?: string; pid?: number; tty?: string; socket?: string; model?: string; branch?: string; usage?: Usage };
+// prompt: the latest prompt you typed in it. queue: the messages waiting for its next step (see transcript.ts).
+export type Plumbing = {
+  name?: string; pid?: number; tty?: string; socket?: string; model?: string; branch?: string; usage?: Usage;
+  prompt?: { uuid?: string; at?: number; text?: string }; queue?: { queued: number; oldestAt?: number };
+};
 
 type Session = Agent & {
   cwdAbs: string;
@@ -153,7 +157,10 @@ export function createStore(clock: () => number = Date.now, flagOf: (id: string)
       s.touchedAt = tr.promptAt;
       s.about = renamed?.description || undefined;
       s.target = pane;
-      s.plumbing = { name: reg.name || undefined, pid: reg.pid, tty, socket: reg.socket, model: tr.model, branch: tr.branch, usage };
+      s.plumbing = {
+        name: reg.name || undefined, pid: reg.pid, tty, socket: reg.socket, model: tr.model, branch: tr.branch, usage,
+        prompt: { uuid: tr.promptUuid, at: tr.promptAt, text: tr.promptText }, queue: { queued: tr.queued ?? 0, oldestAt: tr.oldestQueuedAt },
+      };
       s.awaiting = awaited(tr, reg);
       // Only while the registry says a shell runs, and only shells from this process.
       s.shells = reg.status === "shell"

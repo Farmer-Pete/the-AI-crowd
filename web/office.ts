@@ -42,9 +42,13 @@ function context2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
 
 const targetElement = (e: Event) => (e.target instanceof Element ? e.target : null);
 
+// This page load's own id, so the server's events log can tell two open pages apart.
+const CLIENT = crypto.randomUUID();
+
 // Every action goes through Datastar's @post on the hidden #actions element.
 function post(path: string) {
   const url = new URL(path, location.origin);
+  url.searchParams.set("client", CLIENT);
   if (DEMO) url.searchParams.set("demo", "1");
   if (DEMO && ONLY) url.searchParams.set("only", ONLY);
   byId("actions").dispatchEvent(new CustomEvent("crowd-post", { detail: url.pathname + url.search }));
@@ -55,7 +59,8 @@ function post(path: string) {
 const IN_CMUX = Boolean((window as { webkit?: { messageHandlers?: unknown } }).webkit?.messageHandlers);
 // The cmux Dock: inside cmux and narrow. NARROW_PX is defined with the office layout below.
 const inDock = () => IN_CMUX && innerWidth < NARROW_PX;
-const jump = (id: string) => post(`/api/jump/${encodeURIComponent(id)}${IN_CMUX ? "?from=cmux" : ""}`);
+// via: where the jump came from, for the events log: a desk, a list row, a todo, or the keyboard.
+const jump = (id: string, via: "desk" | "row" | "todo" | "key") => post(`/api/jump/${encodeURIComponent(id)}?via=${via}${IN_CMUX ? "&from=cmux" : ""}`);
 
 // ============================================================================
 // Characters: seeded from the session id, drawn in code at 32x32-ish
@@ -567,7 +572,7 @@ function mountOffice(host: HTMLElement, scale: number) {
     if (onChatter(wall, lx, ly)) return post("/api/settings/popBubbles/toggle");
     if (onExtinguisher(wall, lx, ly, lw)) return post(`/api/fire${IN_CMUX ? "?from=cmux" : ""}`);
     const hit = slots.find((s) => deskHit(s, lx, ly));
-    if (hit) { select(undefined); jump(hit.a.id); }
+    if (hit) { select(undefined); jump(hit.a.id, "desk"); }
   });
   canvas.addEventListener("mousemove", (e) => {
     const r = canvas.getBoundingClientRect();
@@ -860,6 +865,7 @@ document.addEventListener("click", async (e) => {
 const TODOS_CLOSED_KEY = "the-ai-crowd.todos-closed";
 function setTodosClosed(closed: boolean) {
   document.body.classList.toggle("todos-closed", closed);
+  post(`/api/view/${closed ? "todos-close" : "todos-open"}`);
   try { localStorage.setItem(TODOS_CLOSED_KEY, closed ? "1" : "0"); } catch { /* not saved; this page still remembers */ }
   decorateList();
 }
@@ -916,7 +922,7 @@ addEventListener("keydown", (e) => {
     select(items[next]);
   } else if (e.key === "Enter" && picked && i >= 0) {
     e.preventDefault();
-    jump(picked.id);
+    jump(picked.id, "key");
     select(undefined);
   } else if (e.key === "Escape" && picked) {
     select(undefined);
@@ -926,16 +932,20 @@ addEventListener("keydown", (e) => {
     if (!boss) return;
     e.preventDefault();
     select(undefined);
-    jump(boss.id);
+    jump(boss.id, "key");
   }
 });
 // A click on a list row, or on a todo linked to a session, jumps to that session and ends any keyboard pick.
 document.addEventListener("click", (e) => {
-  const id = targetElement(e)?.closest<HTMLElement>("tr.row[data-id], li.todo[data-id]")?.dataset.id;
+  const hit = targetElement(e)?.closest<HTMLElement>("tr.row[data-id], li.todo[data-id]");
+  const id = hit?.dataset.id;
   if (id === undefined) return;
   select(undefined);
-  jump(id);
+  jump(id, hit?.matches("li.todo") ? "todo" : "row");
 });
+
+// The events log records when this page comes into view and goes out of it, such as the Dock shown or hidden.
+document.addEventListener("visibilitychange", () => post(`/api/view/${document.visibilityState === "visible" ? "visible" : "hidden"}`));
 
 const office = mountOffice(byId("office"), 3);
 
@@ -956,7 +966,7 @@ addEventListener("blur", () => { if (inDock() && picked) select(undefined); });
 
 Object.assign(window, {
   crowd: {
-    stream: DEMO ? `/events?demo=1${ONLY ? `&only=${encodeURIComponent(ONLY)}` : ""}` : "/events",
+    stream: DEMO ? `/events?demo=1${ONLY ? `&only=${encodeURIComponent(ONLY)}` : ""}` : `/events?client=${CLIENT}`,
     patched(patch: { _state?: unknown; _toast?: unknown } | undefined) {
       if (typeof patch?._state === "string") update(JSON.parse(patch._state));
       if (typeof patch?._toast === "string") toast(JSON.parse(patch._toast).text);

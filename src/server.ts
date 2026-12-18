@@ -10,15 +10,19 @@ import { readFile, stat } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
-import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, rosterEntry, type GoneAgent, type Listed } from "./api.ts";
-import { CONFIG_PATH, DEFAULTS, TODOS_PATH, applySetting, loadSettings, saveSettings } from "./config.ts";
+import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, resolveRef, rosterEntry, type GoneAgent, type Listed } from "./api.ts";
+import { findCaller } from "./caller.ts";
+import { CONFIG_PATH, DEFAULTS, EVENTS_DIR, TODOS_PATH, applySetting, loadSettings, saveSettings } from "./config.ts";
+import { EVENT_TYPES, createEvents, type By, type Caller, type CrowdEvent } from "./events.ts";
+import { createObserver } from "./observe.ts";
+import { folderTrusted } from "./trust.ts";
 import { demoAgents, demoTodos } from "./demo.ts";
 import { createWorkspace, focus, matchPane, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
 import { readRegistry } from "./registry.ts";
 import { readShortcuts } from "./shortcuts.ts";
 import { renderChips, renderList, renderTodos } from "./render.ts";
 import { createStore, type HookEvent, type Store } from "./store.ts";
-import { readLastTurns, readTranscript, searchTranscript, transcriptPath } from "./transcript.ts";
+import { readLastTurns, readTranscript, searchTranscript, short, transcriptPath } from "./transcript.ts";
 import { createTodos, parseTodo, type TodoChange } from "./todos.ts";
 import { readUsage } from "./usage.ts";
 import type { ListedTodo, PageState, Settings, Shortcuts, ViewAgent } from "./types.ts";
@@ -27,7 +31,11 @@ const PORT = Number(process.env.AI_CROWD_PORT ?? 4747);
 const HOST = "127.0.0.1";
 const WEB = new URL("../web/", import.meta.url);
 const MAX_BODY = 5 * 1024 * 1024; // PreToolUse for a Write carries the whole file
-const WAIT_DEFAULT_S = 600, WAIT_MAX_S = 3600;
+// A wait may run 6 hours. A wait's deadline can be an absolute time, so a retried request keeps it.
+const WAIT_DEFAULT_S = 600, WAIT_MAX_S = 6 * 3600;
+// A spawn stopped at the folder-trust prompt is watched this long for the session to register.
+const TRUST_WATCH_S = 6 * 3600;
+const EVENTS_DEFAULT = 500, EVENTS_MAX = 5000;
 const SPAWN_DEFAULT_S = 60, SPAWN_MAX_S = 300;
 const TURNS_MAX = 20;
 
@@ -46,6 +54,10 @@ const CSP = [
 
 const settings = loadSettings();
 const todos = createTodos(TODOS_PATH);
+// Everything that happens, in one append-only log (see events.ts), and what turns the office into events.
+const events = await createEvents(EVENTS_DIR);
+const observer = createObserver(events);
+events.record({ type: "server", op: "start", pid: process.pid });
 // A session's flag is the first open todo linked to it.
 const store = createStore(Date.now, todos.flagOf);
 // Requests to GET /api/wait and POST /api/spawn, and sessions that ended lately. Hook events settle them
@@ -92,9 +104,15 @@ async function pollRegistry() {
   settle();
 }
 
-// After anything that may change a session: note who left, then answer the waits and spawns it settles.
+// After anything that may change a session: log what changed, note who left, then answer the waits and
+// spawns it settles.
 function settle() {
   const view = store.view();
+  observer.observe(view, (id) => {
+    const w = store.where(id);
+    const p = w?.plumbing;
+    return { promptUuid: p?.prompt?.uuid, promptText: p?.prompt?.text, queued: p?.queue?.queued, active: w?.target?.active };
+  });
   const roster = view.map((a) => entryFor(LIVE, a));
   departures.observe(roster);
   waiters.settle(view);
@@ -134,6 +152,7 @@ function broadcast() {
 async function jump(v: View, id: string, fromCmux = false): Promise<string> {
   const a = v.agents().find((x) => x.id === id);
   if (!a) return "That agent has gone home.";
+  if (!v.demo) observer.clicked(a.id);
   v.store.markSeen(a);
   v.store.touch(a.id);
   if (a.source === "demo") return `${a.title} is a demo agent, so there's no pane to jump to.`;
@@ -148,9 +167,10 @@ async function jump(v: View, id: string, fromCmux = false): Promise<string> {
   }
 }
 
-async function fire(v: View, fromCmux = false): Promise<string> {
+async function fire(v: View, fromCmux = false, client = ""): Promise<string> {
   // By wait time, not view order: a pinned manager sits first without being the oldest fire.
   const oldest = v.agents().filter((a) => a.tier === "urgent").toSorted((x, y) => x.since - y.since)[0];
+  if (!v.demo) events.record({ type: "click", via: "fire", agent: oldest?.id ?? null, client });
   if (!oldest) return "No fires. Carry on.";
   return `Putting out the oldest fire. ${await jump(v, oldest.id, fromCmux)}`;
 }
@@ -163,6 +183,13 @@ async function changeSetting(v: View, key: string, value: string): Promise<strin
   if (key === "popBubbles") return s.popBubbles ? "Chatter on." : "Chatter off. Only agents that need you will speak up.";
   return "";
 }
+
+// The page names itself with a random id per load, so its events can be told apart from another tab's.
+const clientOf = (url: URL) => (url.searchParams.get("client") ?? "").slice(0, 64);
+const VIAS = ["desk", "row", "todo", "key"] as const;
+const isVia = (s: string | null): s is (typeof VIAS)[number] => (VIAS as readonly (string | null)[]).includes(s);
+const VIEW_OPS = ["visible", "hidden", "todos-open", "todos-close"] as const;
+const isViewOp = (s: string): s is (typeof VIEW_OPS)[number] => (VIEW_OPS as readonly string[]).includes(s);
 
 // ---- the API for programs -------------------------------------------------------
 
@@ -198,53 +225,98 @@ const listed = (id: string): Listed | undefined => {
   return a ? entryFor(LIVE, a) : goneAgent(id);
 };
 
-// GET /api/agents/<id>/last?turns=N: the last N exchanges from the transcript, each prompt and the reply to it.
-async function lastReply(id: string, url: URL): Promise<Reply> {
-  const a = listed(id);
-  if (!a) return bad(404, `No session has the id "${id}". GET /api/agents lists them.`);
-  const n = Number(url.searchParams.get("turns") ?? 1);
-  if (!Number.isInteger(n) || n < 1) return bad(400, `turns is a whole number from 1 to ${TURNS_MAX}.`);
-  const turns = await readLastTurns(transcriptPath(a.cwd, id), Math.min(n, TURNS_MAX));
-  if (!turns) return bad(404, `No transcript found for "${id}".`);
-  return { status: 200, body: { id, name: a.name, title: a.title, state: a.state, turns } };
+// Every session a request may name: the live ones, then the ones that ended lately. A request may name
+// one by its id, its name, or the start of its id (see resolveRef).
+const everyone = (): Listed[] => [...store.view().filter((a) => a.state !== "ended").map((a) => entryFor(LIVE, a)), ...departures.list().map(reflag)];
+const findAgent = (ref: string) => resolveRef(ref, everyone(), (a) => a.id, (a) => a.name, "session", "GET /api/agents");
+const findTodo = (ref: string) => resolveRef(ref, todos.list(), (t) => t.id, () => null, "todo", "GET /api/todos");
+// A name or prefix that fits several: the answer lists them, so the caller can pick.
+const notFound = (f: { status: number; error: string; matches?: (Listed | ListedTodo)[] }): Reply => ({
+  status: f.status,
+  body: { error: f.error, ...(f.matches && { matches: f.matches.map((m) => ("text" in m ? { id: m.id, text: m.text } : { id: m.id, name: m.name, title: m.title, state: m.state })) }) },
+});
+
+// The session that sent a request, when it came from a Claude Code session on this machine (see caller.ts).
+function callerOf(req: IncomingMessage): Promise<Caller | null> {
+  const pids = new Map<number, { id: string; name: string | null }>();
+  for (const a of store.view()) {
+    const p = store.where(a.id)?.plumbing;
+    if (p?.pid) pids.set(p.pid, { id: a.id, name: p.name ?? null });
+  }
+  return findCaller(req.socket.remotePort, pids);
 }
 
-// GET /api/wait: holds the request until the session reaches a state, leaves, or the timeout passes.
+// GET /api/agents/<id>/last?turns=N: the last N exchanges from the transcript, each prompt and the reply to it.
+async function lastReply(ref: string, url: URL): Promise<Reply> {
+  const f = findAgent(ref);
+  if (!("found" in f)) return notFound(f);
+  const a = f.found;
+  const n = Number(url.searchParams.get("turns") ?? 1);
+  if (!Number.isInteger(n) || n < 1) return bad(400, `turns is a whole number from 1 to ${TURNS_MAX}.`);
+  const turns = await readLastTurns(transcriptPath(a.cwd, a.id), Math.min(n, TURNS_MAX));
+  if (!turns) return bad(404, `No transcript found for "${a.id}".`);
+  return { status: 200, body: { id: a.id, name: a.name, title: a.title, state: a.state, turns } };
+}
+
+// The waits open now, so a stop can log them as dropped.
+const openWaits = new Map<string, { agent: string; started: number }>();
+
+// GET /api/wait: holds the request until the session reaches a state, leaves, or the time is up.
 // Live sessions only: demo agents change on a timer, not on events. A session that ended lately answers gone at once.
-function wait(url: URL, res: ServerResponse, answer: (r: Reply) => void) {
+// deadline (epoch ms) is the time is up; without it, timeout seconds from now. A caller that retries the same
+// request after a restart, with the same after= and deadline=, asks the same question again.
+function wait(req: IncomingMessage, url: URL, res: ServerResponse, answer: (r: Reply) => void) {
   const q = (k: string) => url.searchParams.get(k);
-  const id = q("agent") ?? "";
+  const f = findAgent(q("agent") ?? "");
+  if (!("found" in f)) return answer(notFound(f));
+  const id = f.found.id;
   const from = store.view().find((a) => a.id === id);
-  const gone = from ? undefined : goneAgent(id);
-  if (gone) return answer({ status: 200, body: { reason: "gone", state: "gone", waitedMs: 0, agent: gone } });
-  if (!from) return answer(bad(404, `No session has the id "${id}". GET /api/agents lists them.`));
+  if (!from) return answer({ status: 200, body: { reason: "gone", state: "gone", waitedMs: 0, agent: goneAgent(id) ?? f.found } });
   const parsed = parseStates(q("until") ?? "");
   if ("error" in parsed) return answer(bad(400, parsed.error));
-  const timeout = Number(q("timeout") ?? WAIT_DEFAULT_S);
-  if (!(timeout > 0)) return answer(bad(400, "timeout is in seconds and must be more than 0."));
-  const afterParam = q("after");
-  const after = afterParam === "now" ? Date.now() : Number(afterParam ?? 0);
-  if (!Number.isFinite(after)) return answer(bad(400, "after is a time in epoch milliseconds, or now."));
   const started = Date.now();
+  const deadlineParam = q("deadline");
+  const timeout = Number(q("timeout") ?? WAIT_DEFAULT_S);
+  if (deadlineParam === null && !(timeout > 0)) return answer(bad(400, "timeout is in seconds and must be more than 0."));
+  const deadline = Math.min(deadlineParam === null ? started + timeout * 1000 : Number(deadlineParam), started + WAIT_MAX_S * 1000);
+  if (!Number.isFinite(deadline)) return answer(bad(400, "deadline is a time in epoch milliseconds."));
+  const afterParam = q("after");
+  const after = afterParam === "now" ? started : Number(afterParam ?? 0);
+  if (!Number.isFinite(after)) return answer(bad(400, "after is a time in epoch milliseconds, or now."));
+  // Who waits is looked up alongside, so the lookup never delays an answer. The end is logged after the start.
+  const waitId = randomUUID();
+  const startLogged = callerOf(req).then((caller) => {
+    events.record({ type: "wait.start", wait: waitId, agent: id, until: [...parsed.states], deadline, caller });
+  });
+  openWaits.set(waitId, { agent: id, started });
   let open = true;
-  const finish = (reason: "matched" | "gone" | "timeout") => {
-    if (!open) return;
+  const end = (reason: "matched" | "gone" | "timeout" | "hung-up") => {
     open = false;
     clearTimeout(timer);
     cancel();
-    const a = listed(id);
-    answer({ status: 200, body: { reason, state: a?.state ?? "gone", waitedMs: Date.now() - started, agent: a ?? null } });
+    openWaits.delete(waitId);
+    const waitedMs = Date.now() - started;
+    startLogged.then(() => events.record({ type: "wait.end", wait: waitId, agent: id, reason, waitedMs }));
+    return waitedMs;
   };
-  const timer = setTimeout(() => finish("timeout"), Math.min(timeout, WAIT_MAX_S) * 1000);
+  const finish = (reason: "matched" | "gone" | "timeout") => {
+    if (!open) return;
+    const waitedMs = end(reason);
+    const a = listed(id);
+    answer({ status: 200, body: { reason, state: a?.state ?? "gone", waitedMs, agent: a ?? null } });
+  };
+  const timer = setTimeout(() => finish("timeout"), Math.max(0, deadline - Date.now()));
   const cancel = waiters.add({ id, until: parsed.states, after, from, done: (a) => finish(a ? "matched" : "gone") });
   // The caller hung up: forget the wait.
-  res.on("close", () => { open = false; clearTimeout(timer); cancel(); });
+  res.on("close", () => { if (open) end("hung-up"); });
   // Already there: answer now.
   waiters.settle(store.view());
 }
 
 // POST /api/spawn {name, cwd}: opens a cmux workspace that runs claude, and answers once the session
 // registers. It picks the session id up front, so it waits for that session and no other.
+// In a folder Claude Code will ask to trust, it answers 202 at once: the session can't register until
+// you answer that prompt, so a todo asks you to, and ticks itself when the session registers.
 async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer: (r: Reply) => void) {
   let body: { name?: unknown; cwd?: unknown; timeout?: unknown };
   try { body = JSON.parse(await readBody(req)); } catch { return answer(bad(400, `Send JSON: {"name": "...", "cwd": "/path"}.`)); }
@@ -254,6 +326,7 @@ async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer
   if (!isAbsolute(cwd) || !(await stat(cwd).then((s) => s.isDirectory(), () => false))) return answer(bad(400, `cwd must be an existing folder, as an absolute path or under ~.`));
   const timeout = Number(url.searchParams.get("timeout") ?? body.timeout ?? SPAWN_DEFAULT_S);
   if (!(timeout > 0)) return answer(bad(400, "timeout is in seconds and must be more than 0."));
+  const [trusted, caller] = await Promise.all([folderTrusted(cwd), callerOf(req)]);
   const id = randomUUID();
   // The terminal's shell runs this line, so the name goes in single quotes.
   const command = `claude --session-id ${id} --name '${name.replace(/'/g, `'\\''`)}'`;
@@ -261,15 +334,43 @@ async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer
   try { place = await createWorkspace(name, cwd, command); } catch {
     return answer(bad(503, "Couldn't open a cmux workspace. Start The AI Crowd from a cmux terminal so it can talk to cmux."));
   }
+  const spawned = { session: id, name, cwd, workspace: place.workspace, caller };
+  events.record({ type: "spawn", op: "start", ...spawned });
   const started = Date.now();
+
+  if (trusted === false) {
+    events.record({ type: "spawn", op: "folder-trust", ...spawned });
+    const todo = makeTodo({ text: short(`Trust the folder ${cwd.replace(homedir(), "~")} in the new session "${name}"`, 160) }, "auto:spawn", caller);
+    const cancel = spawns.add({
+      id, surface: place.surface,
+      done: () => {
+        clearTimeout(timer);
+        events.record({ type: "spawn", op: "registered", ...spawned });
+        if (todo) changeTodoBy(todo.id, { done: true }, "auto:spawn-registered", null);
+      },
+    });
+    const timer = setTimeout(() => { cancel(); events.record({ type: "spawn", op: "timeout", ...spawned }); }, TRUST_WATCH_S * 1000);
+    return answer({ status: 202, body: {
+      blocked: "folder-trust",
+      message: `Claude Code is asking whether to trust ${cwd}. Todo ${todo?.id} asks you to answer it; it ticks itself when the session registers.`,
+      sessionId: id, workspace: place.workspace, surface: place.surface, todo,
+    } });
+  }
+
   let open = true;
   const cancel = spawns.add({
     id, surface: place.surface,
-    done: (a) => { open = false; clearTimeout(timer); answer({ status: 201, body: { waitedMs: Date.now() - started, agent: a } }); },
+    done: (a) => {
+      open = false;
+      clearTimeout(timer);
+      events.record({ type: "spawn", op: "registered", ...spawned });
+      answer({ status: 201, body: { waitedMs: Date.now() - started, agent: a } });
+    },
   });
   const timer = setTimeout(() => {
     open = false;
     cancel();
+    events.record({ type: "spawn", op: "timeout", ...spawned });
     answer({ status: 504, body: {
       error: `Claude didn't register within ${timeout} s. Its workspace stays open: look at it for a prompt such as folder trust, or a failed start.`,
       sessionId: id, workspace: place.workspace, surface: place.surface,
@@ -278,34 +379,92 @@ async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer
   res.on("close", () => { if (open) { open = false; clearTimeout(timer); cancel(); } });
 }
 
+// Every change to the to-do list goes through these two, so each lands in the events log with what made it.
+function logTodo(t: ListedTodo, op: "create" | "edit" | "tick" | "reopen" | "delete", changed: string[], by: By, caller: Caller | null) {
+  events.record({ type: "todo", op, todo: t.id, agent: t.agentId, text: t.text, changed, by, caller });
+}
+function makeTodo(change: TodoChange, by: By, caller: Caller | null): ListedTodo | undefined {
+  const t = todos.add(change);
+  if (t) logTodo(t, "create", Object.keys(change), by, caller);
+  settle();
+  broadcast();
+  return t;
+}
+function changeTodoBy(id: string, change: TodoChange, by: By, caller: Caller | null): ListedTodo | undefined {
+  const before = todos.get(id);
+  const t = todos.update(id, change);
+  if (!t || !before) return t;
+  const op = change.done === true && !before.done ? "tick" : change.done === false && before.done ? "reopen" : "edit";
+  logTodo(t, op, Object.keys(change), by, caller);
+  settle();
+  broadcast();
+  return t;
+}
+
 // The to-do list. POST /api/todos adds one, POST /api/todos/<id> changes one (text, agentId, order, done),
 // and DELETE /api/todos/<id> removes one. Each answers with the todo. GET /api/todos lists them.
 // It answers once the change is on disk.
-async function changeTodo(req: IncomingMessage, id: string | undefined): Promise<Reply> {
-  const old = id === undefined ? undefined : todos.get(id);
-  if (id !== undefined && !old) return bad(404, `No todo has the id "${id}". GET /api/todos lists them.`);
+async function changeTodo(req: IncomingMessage, ref: string | undefined): Promise<Reply> {
+  let old: ListedTodo | undefined;
+  if (ref !== undefined) {
+    const f = findTodo(ref);
+    if (!("found" in f)) return notFound(f);
+    old = f.found;
+  }
+  const caller = callerOf(req);
   let todo: ListedTodo | undefined;
-  if (old && req.method === "DELETE") todo = todos.remove(old.id);
-  else {
+  if (old && req.method === "DELETE") {
+    todo = todos.remove(old.id);
+    if (todo) logTodo(todo, "delete", [], "api", await caller);
+    settle();
+    broadcast();
+  } else {
     let body: unknown;
     try { body = JSON.parse(await readBody(req)); } catch { return bad(400, `Send JSON, such as {"text": "...", "agentId": "...", "order": 1}.`); }
     const change = parseTodo(body, !old);
     if ("error" in change) return bad(400, change.error);
     const problem = check(change, old);
-    if (problem) return bad(400, problem);
-    todo = old ? todos.update(old.id, change) : todos.add(change);
+    if (problem) return problem;
+    todo = old ? changeTodoBy(old.id, change, "api", await caller) : makeTodo(change, "api", await caller);
   }
   await todos.saved();
-  settle();
-  broadcast();
   return { status: old ? 200 : 201, body: { todo } };
 }
 
 // What only the server can check: that the session exists, and that a done todo isn't given a place.
-function check(c: TodoChange, old: ListedTodo | undefined): string | undefined {
-  if (c.agentId && !listed(c.agentId)) return `agentId: no session has the id "${c.agentId}". GET /api/agents lists them.`;
-  if (c.order !== undefined && (c.done ?? old?.done)) return `A done todo has no order. Send "done": false with it to reopen it.`;
+// A session named by its name or an id prefix is stored by its id.
+function check(c: TodoChange, old: ListedTodo | undefined): Reply | undefined {
+  if (c.agentId) {
+    const f = findAgent(c.agentId);
+    if (!("found" in f)) return notFound({ ...f, status: 400, error: `agentId: ${f.error}` });
+    c.agentId = f.found.id;
+  }
+  if (c.order !== undefined && (c.done ?? old?.done)) return bad(400, `A done todo has no order. Send "done": false with it to reopen it.`);
   return undefined;
+}
+
+// GET /api/events: the events log, oldest first. type= keeps those types (comma-separated), agent= one
+// session's (a name or prefix works for a session listed now; any other value is taken as an id),
+// since= those after a time in epoch ms, after= those after a seq from an earlier answer's last.
+function listEvents(url: URL): Reply {
+  const q = (k: string) => url.searchParams.get(k);
+  const types = q("type")?.split(",").map((s) => s.trim()).filter(Boolean);
+  const unknown = types?.find((t) => !(EVENT_TYPES as readonly string[]).includes(t));
+  if (unknown) return bad(400, `Unknown event type "${unknown}". Use ${EVENT_TYPES.join(", ")}.`);
+  const ref = q("agent");
+  let agent: string | undefined;
+  if (ref) {
+    const f = findAgent(ref);
+    if ("found" in f) agent = f.found.id;
+    else if (f.status === 409) return notFound(f);
+    else agent = ref;
+  }
+  const num = (k: string) => (q(k) === null ? undefined : Number(q(k)));
+  const since = num("since"), after = num("after"), limit = num("limit") ?? EVENTS_DEFAULT;
+  if ([since, after].some((n) => n !== undefined && !Number.isFinite(n))) return bad(400, "since is epoch milliseconds, and after is a seq from an earlier answer.");
+  if (!Number.isInteger(limit) || limit < 1) return bad(400, `limit is a whole number from 1 to ${EVENTS_MAX}.`);
+  const list: CrowdEvent[] = events.query({ types: types && new Set(types), agent, since, after, limit: Math.min(limit, EVENTS_MAX) });
+  return { status: 200, body: { now: Date.now(), last: events.last(), events: list } };
 }
 
 // A program on this machine sends Host 127.0.0.1 or localhost. Anything else is a web page that
@@ -345,6 +504,9 @@ function sendToast(res: ServerResponse, text: string) {
   res.end(text ? toast(text) : "");
 }
 
+// The first registry read comes before the server listens, so a wait retried across a restart finds its session.
+await pollRegistry();
+
 createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${HOST}`);
   const path = url.pathname;
@@ -361,7 +523,12 @@ createServer(async (req, res) => {
       const v = viewFor(url);
       clients.set(res, v);
       res.write(frame(v));
-      req.on("close", () => clients.delete(res));
+      const client = clientOf(url);
+      if (!v.demo) events.record({ type: "view", op: "connect", client });
+      req.on("close", () => {
+        clients.delete(res);
+        if (!v.demo) events.record({ type: "view", op: "disconnect", client });
+      });
       return;
     }
 
@@ -379,11 +546,12 @@ createServer(async (req, res) => {
     }
 
     const last = path.match(/^\/api\/agents\/([^/]+)\/last$/);
-    if (req.method === "GET" && (path === "/api/agents" || path === "/api/wait" || last)) {
+    if (req.method === "GET" && (path === "/api/agents" || path === "/api/wait" || path === "/api/events" || last)) {
       if (!localHost(req)) { res.writeHead(403).end(); return; }
       if (last?.[1]) return sendJson(res, await lastReply(decodeURIComponent(last[1]), url));
       if (path === "/api/agents") return sendJson(res, await listAgents(url));
-      return wait(url, res, (r) => sendJson(res, r));
+      if (path === "/api/events") return sendJson(res, listEvents(url));
+      return wait(req, url, res, (r) => sendJson(res, r));
     }
 
     // The to-do list. A manager writes it, so a web page, which always sends Origin, may not.
@@ -410,8 +578,13 @@ createServer(async (req, res) => {
       let text = "";
       const v = viewFor(url);
       const fromCmux = url.searchParams.get("from") === "cmux";
-      if (action === "jump" && a) text = await jump(v, a, fromCmux);
-      else if (action === "fire") text = await fire(v, fromCmux);
+      const client = clientOf(url);
+      const via = url.searchParams.get("via");
+      if (action === "jump" && a) {
+        if (!v.demo) events.record({ type: "click", via: isVia(via) ? via : "desk", agent: a, client });
+        text = await jump(v, a, fromCmux);
+      } else if (action === "fire") text = await fire(v, fromCmux, client);
+      else if (action === "view" && a && isViewOp(a)) { if (!v.demo) events.record({ type: "view", op: a, client }); }
       else if (action === "settings" && a && b) text = await changeSetting(v, a, b);
       else { res.writeHead(404).end(); return; }
       sendToast(res, text);
@@ -433,6 +606,16 @@ createServer(async (req, res) => {
 const refreshShortcuts = async () => { shortcuts = await readShortcuts(); };
 refreshShortcuts();
 setInterval(refreshShortcuts, 30_000);
-pollRegistry();
 setInterval(pollRegistry, 2000);
 setInterval(broadcast, 1000);
+
+// On a stop, the waits still open are logged as dropped: their callers get no answer. A caller that
+// retries (see the README) asks again once the server is back.
+function shutdown() {
+  for (const [id, w] of openWaits) events.record({ type: "wait.end", wait: id, agent: w.agent, reason: "dropped", waitedMs: Date.now() - w.started });
+  events.record({ type: "server", op: "stop", pid: process.pid });
+  events.written().then(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1000).unref();
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

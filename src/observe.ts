@@ -1,0 +1,79 @@
+// Turns what the office looks like now into events (see events.ts). The server calls observe() after
+// every change with the view and what the registry read last saw of each session. Comparing that with
+// the previous look gives the session starts and ends, state changes, dialogs, your prompts, and queued
+// messages. A click through to a session from the page goes in through clicked(), so a dialog it answers
+// can say so.
+
+import type { Events } from "./events.ts";
+import { URGENT } from "./store.ts";
+import type { State, ViewAgent } from "./types.ts";
+
+// What the registry read saw of a session beyond its state: the latest prompt you typed in it, how many
+// messages wait in its queue, and whether its terminal is cmux's active one.
+export type Seen = { promptUuid?: string; promptText?: string; queued?: number; active?: boolean };
+
+type Last = { state: State; since: number; queued: number; title: string; cwd: string };
+type Dialog = { kind: "question" | "permission"; at: number; clicked: boolean };
+const isDialog = (s: State): s is Dialog["kind"] => s === "question" || s === "permission";
+
+export function createObserver(events: Events, clock: () => number = Date.now) {
+  const last = new Map<string, Last>();
+  const dialogs = new Map<string, Dialog>();
+  const active = new Map<string, boolean>();
+  // The prompts already logged, so a restart doesn't log your latest prompt in each session again.
+  const prompts = new Set(events.query({ types: new Set(["human-turn"]), limit: Infinity }).flatMap((e) => ("uuid" in e && e.uuid ? [e.uuid] : [])));
+
+  function closeDialog(id: string, to: State) {
+    const d = dialogs.get(id);
+    if (!d) return;
+    dialogs.delete(id);
+    const answeredBy = d.clicked ? "crowd-click" : active.get(id) ? "focused" : "unknown";
+    events.record({ type: "dialog.close", agent: id, kind: d.kind, ms: clock() - d.at, to, answeredBy });
+  }
+
+  function observe(view: ViewAgent[], seen: (id: string) => Seen | undefined) {
+    const now = clock();
+    const here = new Set<string>();
+    for (const a of view) {
+      if (a.state === "ended") continue;
+      here.add(a.id);
+      const s = seen(a.id) ?? {};
+      const before = last.get(a.id);
+      if (!before) events.record({ type: "session", op: "start", agent: a.id, title: a.title, cwd: a.cwd });
+      else if (before.state !== a.state) {
+        events.record({ type: "state", agent: a.id, from: before.state, to: a.state, msInFrom: now - before.since, detail: a.detail });
+      }
+      if (before?.state !== a.state) {
+        if (dialogs.has(a.id)) closeDialog(a.id, a.state);
+        if (isDialog(a.state)) {
+          dialogs.set(a.id, { kind: a.state, at: now, clicked: false });
+          events.record({ type: "dialog.open", agent: a.id, kind: a.state, ask: a.detail });
+        }
+      }
+      // Checked after the dialog may have closed: the last look before the answer is what counts.
+      active.set(a.id, s.active ?? false);
+      const queued = s.queued ?? 0;
+      if (before && queued > before.queued) events.record({ type: "queue", agent: a.id, depth: queued, state: a.state, blocked: URGENT.has(a.state) });
+      if (s.promptUuid && !prompts.has(s.promptUuid)) {
+        prompts.add(s.promptUuid);
+        events.record({ type: "human-turn", agent: a.id, uuid: s.promptUuid, text: s.promptText ?? "" });
+      }
+      last.set(a.id, { state: a.state, since: a.since, queued, title: a.title, cwd: a.cwd });
+    }
+    for (const [id, gone] of last) {
+      if (here.has(id)) continue;
+      closeDialog(id, "ended");
+      events.record({ type: "session", op: "end", agent: id, title: gone.title, cwd: gone.cwd });
+      last.delete(id);
+      active.delete(id);
+    }
+  }
+
+  // You clicked through to a session from the page. If it's asking you something, the answer is likely yours.
+  function clicked(id: string) {
+    const d = dialogs.get(id);
+    if (d) d.clicked = true;
+  }
+
+  return { observe, clicked };
+}

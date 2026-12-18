@@ -120,15 +120,24 @@ export async function findTopic(entries: Listed[], topic: string, search: (e: Li
 // Requests held open until an update has what they wait for. settle() takes the current list after every
 // change; `answer` answers a request and returns true, or returns false to keep it waiting.
 // add() returns a function that drops the request without answering it.
+// An answer may change something that settles again, such as a todo the answer ticks. That inner settle
+// is skipped: the request being answered is still open until answer returns, and would be answered twice.
 function createPending<T, L>(answer: (request: T, list: L[]) => boolean) {
   const open = new Set<T>();
+  let settling = false;
   return {
     add(request: T): () => void {
       open.add(request);
       return () => { open.delete(request); };
     },
     settle(list: L[]) {
-      for (const r of open) if (answer(r, list)) open.delete(r);
+      if (settling) return;
+      settling = true;
+      try {
+        for (const r of open) if (answer(r, list)) open.delete(r);
+      } finally {
+        settling = false;
+      }
     },
   };
 }
@@ -162,4 +171,22 @@ export function createSpawns() {
     s.done(a);
     return true;
   });
+}
+
+// Finds what a request names: by its full id, by its name (any case), or by the start of its id, at least
+// PREFIX_MIN characters. A name or prefix that fits more than one is ambiguous, and the answer lists them,
+// so the caller can pick. kind names the thing in the error ("session", "todo").
+const PREFIX_MIN = 4;
+export type Found<T> = { found: T } | { status: 404 | 409; error: string; matches?: T[] };
+export function resolveRef<T>(ref: string, items: T[], idOf: (t: T) => string, nameOf: (t: T) => string | null, kind: string, list: string): Found<T> {
+  const exact = items.find((t) => idOf(t) === ref);
+  if (exact) return { found: exact };
+  const lower = ref.toLowerCase();
+  const named = items.filter((t) => nameOf(t)?.toLowerCase() === lower);
+  const byPrefix = ref.length >= PREFIX_MIN ? items.filter((t) => idOf(t).startsWith(ref)) : [];
+  const matches = named.length ? named : byPrefix;
+  if (matches.length === 1 && matches[0] !== undefined) return { found: matches[0] };
+  if (matches.length > 1) return { status: 409, error: `"${ref}" fits ${matches.length} ${kind}s. Use one of their ids.`, matches };
+  const hint = ref.length < PREFIX_MIN ? ` An id prefix needs at least ${PREFIX_MIN} characters.` : "";
+  return { status: 404, error: `No ${kind} matches "${ref}".${hint} ${list} lists them.` };
 }

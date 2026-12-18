@@ -52,6 +52,8 @@ In the Dock, ⌥⌘B shows or hides it, and ⇧⌘E focuses it with the top agen
 
 A manager session, or any script on this machine, can read the office as JSON. Every endpoint answers only requests addressed to `localhost` or `127.0.0.1`. All of them only read, except `POST /api/spawn`, which opens a new session, and the to-do list's `POST` and `DELETE`.
 
+Wherever a call takes a session id, it also takes the session's `name` (any case) or the first 4 or more characters of its id. A todo id works the same way, by its first characters. When a name or a prefix fits more than one, the answer is `409` with `matches`, the ones it fits, so you can pick.
+
 **`GET /api/agents`** lists every session. Each entry has what the page shows (`state`, `tier`, `activity`, `label`, `detail`, `helpers`, `shells`, `since`) plus:
 
 - How to reach it: `name` (the address `SendMessage` takes), `pid`, `tty`, `socket` (its message socket), `cwd` (absolute), `model`, `branch`, and `cmux` (window, workspace, and surface ids, with the `workspace:N` and `surface:N` refs). `cmux.surfaces` lists the other tabs in its workspace, with each browser tab's `url`.
@@ -88,18 +90,24 @@ curl -s 'localhost:4747/api/agents/<id>/last?turns=3' | jq '.turns[] | {role, so
 | `agent` | The session id, `id` in the roster. Required. |
 | `until` | States to wait for, comma-separated: `review` (finished a turn), `idle`, `permission`, `question`, `error`, `waiting`, `working`, `background`. `urgent` stands for every state that needs you. Leave it out to wait for the next change of state. |
 | `after` | Epoch milliseconds, or `now`. Only a state entered later counts. Without it, a session already in a wanted state answers at once. |
-| `timeout` | Seconds, default 600, at most 3600. |
+| `timeout` | Seconds, default 600, at most 21600 (6 hours). |
+| `deadline` | Instead of `timeout`: the time to give up, in epoch milliseconds. Also at most 6 hours away. |
 
 To wait for a session you just gave work, take the time before you send the message, so a fast finish still counts:
 
 ```sh
 t=$(($(date +%s) * 1000))   # then send the message
-curl -s "localhost:4747/api/wait?agent=<id>&until=review,urgent&after=$t&timeout=1800" | jq '{reason, state, detail: .agent.detail}'
+curl -s --retry 60 --retry-delay 2 --retry-connrefused --retry-all-errors \
+  "localhost:4747/api/wait?agent=<id>&until=review,urgent&after=$t&deadline=$((t + 3 * 3600 * 1000))" | jq '{reason, state, detail: .agent.detail}'
 ```
 
 In Claude Code, run that curl as a background shell. It exits when the session finishes or needs you, and that wakes your session.
 
+That curl survives a restart of The AI Crowd. A restart drops every open wait without an answer. The `--retry` flags make curl send the same request again until the server is back, for up to 2 minutes. Since `after` and `deadline` are fixed times, the request asks the same question it asked before the restart: a state entered while the server was down still counts. A wait with no `until` (the next change of any kind) can't survive a restart, because the server no longer knows the state it started from.
+
 **`POST /api/spawn`** is the one endpoint that changes something: it opens a cmux workspace with the `name` you give, in `cwd`, and runs `claude --session-id <id> --name <name>` in its terminal. It picks the session id itself, so it waits for that session and no other, and answers `201` with the session's roster entry, socket included, once Claude Code registers it. A request that carries an `Origin` header, which every browser sends, gets `403`, so a web page can't open sessions. `timeout` (in the query or the body) is in seconds, default 60, at most 300. When Claude doesn't register in time, the answer is `504` with the workspace it left open. Look at that workspace for a prompt, such as whether to trust the folder.
+
+When Claude Code will ask whether to trust the folder, the answer comes at once: `202` with `blocked: "folder-trust"`, the `sessionId` and `workspace`, and a `todo` that asks you to trust the folder. The server knows from `~/.claude.json`, which records the folders you trusted, and a trusted folder covers the folders inside it. The server only reads that file. When you answer the prompt and the session registers, the todo ticks itself, within 6 hours.
 
 ```sh
 curl -s -X POST localhost:4747/api/spawn -H 'content-type: application/json' \
@@ -115,7 +123,7 @@ A todo has `id`, `text` (one line, at most 160 characters), `agentId` (a session
 | Call | What it does |
 |---|---|
 | `GET /api/todos` | Lists the todos: open ones in order, then done ones, the latest first. |
-| `POST /api/todos` | Adds one from `text`, with `agentId` and `order` if you like. It goes last without an `order`. Answers `201`. |
+| `POST /api/todos` | Adds one from `text`, with `agentId` and `order` if you like. It goes last without an `order`, and first with `order` `0` or `1`. Answers `201`. |
 | `POST /api/todos/<id>` | Changes any of `text`, `agentId` (`null` unlinks), `order`, and `done`. `done: false` reopens one about where it was. A done todo takes no `order`. |
 | `DELETE /api/todos/<id>` | Removes one. |
 
@@ -127,6 +135,42 @@ curl -s -X POST localhost:4747/api/todos -H 'content-type: application/json' \
 curl -s -X POST localhost:4747/api/todos/<todo id> -H 'content-type: application/json' -d '{"order": 2}'
 curl -s -X POST localhost:4747/api/todos/<todo id> -H 'content-type: application/json' -d '{"done": true}'
 curl -s -X DELETE localhost:4747/api/todos/<todo id>
+```
+
+### The events log
+
+The server writes down what happens in the office, so you can later ask how long dialogs waited, who answered them, or how often you looked, without reading transcripts. It goes in `~/.config/the-ai-crowd/events/`, one file per UTC day (`2026-12-18.jsonl`), one JSON object per line. Nothing in a file is ever changed. Every event has `seq`, a number that only grows, `at` in epoch milliseconds, and `type`:
+
+| `type` | When | Fields |
+|---|---|---|
+| `server` | The server started or stopped. Nothing was recorded between a stop and the next start. | `op`, `pid` |
+| `session` | A session showed up or left. A start just after a server start may be one that was already running. | `op`, `agent`, `title`, `cwd` |
+| `state` | A session's state changed. | `agent`, `from`, `to`, `msInFrom` (how long the old state lasted), `detail` |
+| `dialog.open` | A session asked you something (`question`) or asked to run something (`permission`). | `agent`, `kind`, `ask` |
+| `dialog.close` | It stopped asking. `answeredBy` is a best guess: `crowd-click` when you clicked through to it from this page while it asked, `focused` when its terminal was cmux's active one at the last look before it closed, and `unknown` otherwise. A keystroke sent from another session looks like `focused` or `unknown`. | `agent`, `kind`, `ms`, `to`, `answeredBy` |
+| `human-turn` | You typed a prompt into a session (`origin.kind` `human` in its transcript). Read every 2 seconds, so two prompts that close together log only the second. | `agent`, `uuid`, `text` (the first 200 characters) |
+| `queue` | A message joined a session's queue. `blocked` says the session was waiting on you, so the message sits until you answer. | `agent`, `depth`, `state`, `blocked` |
+| `wait.start`, `wait.end` | A `GET /api/wait` opened or ended. `reason` is `matched`, `timeout`, `gone`, `hung-up` (the caller left), or `dropped` (the server stopped). | `wait`, `agent`, `until`, `deadline`, `caller`; `reason`, `waitedMs` |
+| `todo` | A todo was created, edited, ticked, reopened, or deleted. `by` says what did it: `api`, `page`, or an automatic cause such as `auto:spawn-registered`. | `op`, `todo`, `agent`, `text`, `changed` (the fields sent), `by`, `caller` |
+| `spawn` | A `POST /api/spawn` started, stopped at the folder-trust prompt, registered, or timed out. | `op`, `session`, `name`, `cwd`, `workspace`, `caller` |
+| `view` | A page connected or left, came into view or went out of it (such as the Dock shown or hidden), or opened or closed the to-do list. In view means on screen, not read. | `op`, `client` (one id per page load) |
+| `click` | A jump to a session from the page: `via` a `desk`, a list `row`, a `todo`, the keyboard (`key`), or the extinguisher (`fire`). | `via`, `agent`, `client` |
+
+`caller` names the session that sent an API request: the server follows the request's connection to the process that made it, then up its parent processes to a Claude Code session. It's `null` when that fails, and `agent` is `null` for a program outside any session.
+
+**`GET /api/events`** reads the last 7 days of it, oldest first, at most 500 events (`limit`, up to 5000, keeps the newest). The answer's `last` is the newest `seq`, to pass as `after` next time.
+
+| Parameter | Meaning |
+|---|---|
+| `type` | Event types, comma-separated. |
+| `agent` | One session's events. A session that left long ago can still be named by its full id. |
+| `since` | Only events after this time, in epoch milliseconds. |
+| `after` | Only events after this `seq`. |
+
+```sh
+curl -s 'localhost:4747/api/events?type=dialog.open,dialog.close&since=0' | jq -c '.events[] | {type, agent, ms, answeredBy}'
+curl -s 'localhost:4747/api/events?type=human-turn&agent=SEG-400' | jq -r '.events[] | "\(.at) \(.text)"'
+jq -s 'map(select(.type == "dialog.close")) | group_by(.answeredBy) | map({by: .[0].answeredBy, n: length})' ~/.config/the-ai-crowd/events/*.jsonl
 ```
 
 ## Working on it

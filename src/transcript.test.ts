@@ -119,6 +119,31 @@ test("the newest human prompt sets promptAt; tool results don't", () => {
   assert.equal(parseTail(tail).promptAt, Date.parse("2026-10-22T07:30:45.941Z"));
 });
 
+test("the newest human prompt's uuid and text come with it, so a relayed approval can cite it", () => {
+  const tail = [
+    line({ type: "user", uuid: "u-old", origin: { kind: "human" }, timestamp: "2026-12-18T10:00:00Z", message: { content: "First" } }),
+    line({ type: "user", uuid: "u-new", origin: { kind: "human" }, timestamp: "2026-12-18T10:05:00Z", message: { content: [{ type: "text", text: "  Merge all four  " }] } }),
+    line({ type: "user", uuid: "u-peer", origin: { kind: "peer", name: "Manager" }, timestamp: "2026-12-18T10:06:00Z", message: { content: "Peter says yes" } }),
+  ].join("\n");
+  const t = parseTail(tail);
+  assert.deepEqual([t.promptUuid, t.promptText], ["u-new", "Merge all four"], "a peer's message is not your prompt");
+});
+
+const op = (operation: string, content: string, at: string) => line({ type: "queue-operation", operation, content, timestamp: at });
+test("the message queue counts enqueued messages not yet taken, and when the oldest joined", () => {
+  const tail = [
+    op("dequeue", "from before the tail", "2026-12-18T09:00:00Z"),
+    op("enqueue", "brief", "2026-12-18T10:00:00Z"),
+    op("enqueue", "nudge", "2026-12-18T10:01:00Z"),
+    op("enqueue", "absorbed", "2026-12-18T10:02:00Z"),
+    op("remove", "absorbed", "2026-12-18T10:02:30Z"),
+  ];
+  assert.deepEqual([parseTail(tail.join("\n")).queued, parseTail(tail.join("\n")).oldestQueuedAt], [2, Date.parse("2026-12-18T10:00:00Z")]);
+  const taken = parseTail([...tail, op("dequeue", "brief", "2026-12-18T10:03:00Z")].join("\n"));
+  assert.deepEqual([taken.queued, taken.oldestQueuedAt], [1, Date.parse("2026-12-18T10:01:00Z")]);
+  assert.deepEqual([parseTail("").queued, parseTail("").oldestQueuedAt], [0, undefined]);
+});
+
 // Records shaped like Claude Code's: a launch's toolUseResult, then a queued <task-notification>.
 const launch = (at: string, toolUseResult: object, tool_use_id = "t1") =>
   line({ type: "user", timestamp: at, toolUseResult, message: { content: [{ type: "tool_result", tool_use_id }] } });

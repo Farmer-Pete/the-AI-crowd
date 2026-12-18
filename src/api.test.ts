@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, rosterEntry, topicPattern, type RosterAgent } from "./api.ts";
+import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, resolveRef, rosterEntry, topicPattern, type RosterAgent } from "./api.ts";
 import type { State, ViewAgent } from "./types.ts";
 
 const agent = (over: Partial<ViewAgent> = {}): ViewAgent => ({
@@ -15,7 +15,7 @@ test("a roster entry adds how to reach the session, its usage, and the other tab
   ];
   const target = {
     window: "W", workspace: "WS", surface: "SF", tty: "ttys009", workspaceTitle: "", description: "", surfaceTitle: "",
-    workspaceRef: "workspace:3", surfaceRef: "surface:7", surfaces,
+    workspaceRef: "workspace:3", surfaceRef: "surface:7", surfaces, active: false,
   };
   const usage = { contextTokens: 250_000, contextWindow: 1_000_000, contextPercent: 25, costTodayUsd: 3.21 };
   const plumbing = { name: "api-1", pid: 4242, tty: "ttys009", socket: "/tmp/cc-socks/4242.sock", model: "claude-opus-5-5", branch: "main", usage };
@@ -149,4 +149,20 @@ test("a cancelled wait never answers", () => {
   cancel();
   waiters.settle([agent({ state: "review", since: 5 })]);
   assert.equal(answered, false);
+});
+
+test("a session can be named by its id, its name in any case, or a long enough start of its id", () => {
+  const all = [{ id: "5c608549-7ee0", name: "Manager" }, { id: "5c61aa00-1111", name: "SEG-400" }, { id: "9f00bb11-2222", name: "seg-400" }, { id: "abcd0000-3333", name: null }];
+  const find = (ref: string) => resolveRef(ref, all, (a) => a.id, (a) => a.name, "session", "GET /api/agents");
+  const id = (ref: string) => { const f = find(ref); return "found" in f ? f.found.id : f.status; };
+  assert.equal(id("5c608549-7ee0"), "5c608549-7ee0");
+  assert.equal(id("manager"), "5c608549-7ee0");
+  assert.equal(id("5c608"), "5c608549-7ee0");
+  assert.equal(id("abcd"), "abcd0000-3333");
+  assert.equal(id("5c6"), 404, "too short to be a prefix");
+  assert.equal(id("nobody"), 404);
+  const twice = find("SEG-400");
+  assert.ok(!("found" in twice) && twice.status === 409 && twice.matches?.length === 2, "a name two sessions share is ambiguous");
+  const shared = resolveRef("5c6a", [{ id: "5c6aaaa" }, { id: "5c6abbb" }], (a) => a.id, () => null, "todo", "GET /api/todos");
+  assert.ok(!("found" in shared) && shared.status === 409 && /fits 2 todos/.test(shared.error));
 });

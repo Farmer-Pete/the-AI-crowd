@@ -36,7 +36,7 @@ export function parseTodo(body: unknown, isNew: boolean): TodoChange | { error: 
   }
   if ("order" in b) {
     const order = b.order;
-    if (typeof order !== "number" || !Number.isInteger(order) || order < 1 || order > ORDER_MAX) return { error: `order is a whole number from 1 (first) to ${ORDER_MAX}.` };
+    if (typeof order !== "number" || !Number.isInteger(order) || order < 0 || order > ORDER_MAX) return { error: `order is a whole number from 1 (first) to ${ORDER_MAX}. 0 means first too.` };
     out.order = order;
   }
   if ("done" in b) {
@@ -87,11 +87,11 @@ export function createTodos(path: string, clock: () => number = Date.now) {
   }
   const listed = (id: string) => list().find((t) => t.id === id);
 
-  // Moves a todo to place `order` among the open todos. Done todos keep their spot in the array, so
-  // reopening one puts it back about where it was.
+  // Moves a todo to place `order` among the open todos, 0 and 1 both first. Done todos keep their spot in
+  // the array, so reopening one puts it back about where it was.
   function moveTo(t: Todo, order: number) {
     todos = todos.filter((x) => x !== t);
-    const before = todos.filter((x) => !x.done)[order - 1];
+    const before = todos.filter((x) => !x.done)[Math.max(order, 1) - 1];
     todos.splice(before ? todos.indexOf(before) : todos.length, 0, t);
   }
 
