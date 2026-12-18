@@ -214,7 +214,8 @@ curl -s "localhost:4747/api/feed?after=$next" | jq -r '.next, (.items[] | .summa
 A manager follows the team work you do, even in sessions you start by hand, so your own review or ticket work doesn't surprise it later. The server decides each session once:
 
 - Its folder is below one of `teamDirs` (in `config.json`, default `["~/Code"]`, the folders that hold team repos). `~/Code/nca` is team work at once. `~/Code` itself isn't, since a manager there may be about anything, and neither is `~/Code.personal`.
-- Otherwise your first prompt there decides. It's team work when that prompt names a PR (`#447`, `PR#447`, or a GitHub pull URL; `#1` to `#9` read as list items, and a pasted `[Image #12]` doesn't count), a SEG key (`SEG-639`), or `#team-segmentation`, and `other` when it names none of them. Until you type there, it's undecided. A later prompt changes nothing.
+- Or its name or title names a team mark: a PR (`#447`, `PR#447`, or a GitHub pull URL; `#1` to `#9` read as list items, and a pasted `[Image #12]` doesn't count), a SEG key (`SEG-639`), or `#team-segmentation`. `SEG-661 compare counts` is team work at once. A name only counts while the session is undecided, so renaming a session after your first prompt changes nothing.
+- Otherwise your first prompt there decides. It's team work when that prompt names a team mark, and `other` when it names none. Until you type there, it's undecided. A later prompt changes nothing.
 
 The decision goes in the events log as one `session.scope` event and in the roster as `scope` and `scopeReason`, and a team-work one gets a line in `GET /api/feed`. A manager can then follow your prompts in the team-work sessions:
 

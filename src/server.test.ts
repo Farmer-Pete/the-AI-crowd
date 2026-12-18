@@ -769,12 +769,14 @@ test("a session told what you said can check it: your prompts come with their uu
   assert.equal(await rawStatus("GET", `/api/agents/relay/prompts`, { host: "evil.example" }), 403);
 });
 
-test("the roster says which sessions are team work and why, decided once from the folder or your first prompt", async () => {
+test("the roster says which sessions are team work and why, decided once from the folder, the name, or your first prompt", async () => {
   const team = await freshSession("nca", join(home, "Code", "nca"));
+  const ticket = await freshSession("SEG-700 counts");
   const hand = await freshSession("byhand");
   const scopeOf = async (ref: string) => { const a = await findIn(ref); return a?.scope ? [a.scope, a.scopeReason] : undefined; };
 
   assert.deepEqual(await until("the folder's scope", () => scopeOf(team.id)), ["team-work", "its folder ~/Code/nca is in ~/Code"]);
+  assert.deepEqual(await until("the name's scope", () => scopeOf(ticket.id)), ["team-work", 'its name "SEG-700 counts" has SEG-700']);
   assert.equal((await findIn(hand.id))?.scope, null, "undecided until you type there");
   await hand.type("u-first", "Review PR#447 with me");
   assert.deepEqual(await until("the prompt's scope", () => scopeOf(hand.id)), ["team-work", "your first prompt names #447"]);
@@ -783,5 +785,5 @@ test("the roster says which sessions are team work and why, decided once from th
   assert.deepEqual(await scopeOf(hand.id), ["team-work", "your first prompt names #447"], "a later prompt changes nothing");
   assert.equal((await findIn("bystander"))?.scope, null, "a transcript with no origin marks has no prompt of yours");
   const logged = (await eventsOf("type=session.scope")).map((e) => e.type === "session.scope" && e.agent);
-  assert.deepEqual(logged.filter((a) => a === hand.id || a === team.id).toSorted(), [hand.id, team.id].toSorted(), "one event each");
+  assert.deepEqual(logged.filter((a) => [hand.id, team.id, ticket.id].includes(a || "")).toSorted(), [hand.id, team.id, ticket.id].toSorted(), "one event each");
 });

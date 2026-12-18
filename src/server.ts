@@ -128,7 +128,7 @@ function settle() {
   // The view's cwd starts with ~; scopes needs the absolute path, as the transcript's path does.
   void scopes.observe(view.flatMap((a) => {
     const w = store.where(a.id);
-    return a.state === "ended" || !w ? [] : [{ id: a.id, cwd: w.cwd, promptUuid: w.plumbing.prompt?.uuid }];
+    return a.state === "ended" || !w ? [] : [{ id: a.id, cwd: w.cwd, names: [w.plumbing.name ?? "", a.title], promptUuid: w.plumbing.prompt?.uuid }];
   }));
   const roster = view.map((a) => entryFor(LIVE, a));
   departures.observe(roster);
