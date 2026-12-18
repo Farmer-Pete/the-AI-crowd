@@ -140,7 +140,7 @@ A todo has:
 | `kind` | `ask` (the default), `dialog` (made by the server, below), or `external`: you wait on someone outside. |
 | `waitingOn` | For `external`: `who` you wait on, and `since`, in epoch milliseconds, which defaults to when you set it. The page shows both. |
 | `detail` | Markdown with more about it, up to 16 KB, or `null`. The page shows it on hover, and open under the active todo: paragraphs, `- ` lists, code blocks, `` `code` `` and `**bold**`, with everything else as plain text. |
-| `done`, `order` | Whether it's done, and its place among the open todos, 1 first, or `null` once done. |
+| `done`, `order` | Whether it's done, and its place among the open todos, 1 first, or `null` once done. Waits on other people (`external`) come after your own todos. |
 | `activeAt` | When you started on it, by a click or the next-todo key, or `null`. One open todo at most has it. The API reads it but can't set it. |
 | `id`, `createdAt`, `updatedAt`, `doneAt` | Its id, and times in epoch milliseconds. |
 

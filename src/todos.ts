@@ -137,19 +137,26 @@ export function createTodos(path: string, clock: () => number = Date.now) {
   const dropped = saved.filter((x) => !revive(x));
   if (dropped.length) console.error(`Dropped ${dropped.length} saved todos that don't meet the rules for a new one:\n${dropped.map((x) => JSON.stringify(x)).join("\n")}`);
 
+  // The open todos in list order: yours first, then the waits on other people (external), so a todo's #n
+  // reads top to bottom on the page, where the waits have their own group.
+  function openInOrder(): Todo[] {
+    const open = todos.filter((t) => !t.done);
+    return [...open.filter((t) => t.kind !== "external"), ...open.filter((t) => t.kind === "external")];
+  }
+
   // Open todos in list order, then done ones, the latest first.
   function list(): ListedTodo[] {
-    const open = todos.filter((t) => !t.done).map((t, i) => ({ ...t, order: i + 1 }));
+    const open = openInOrder().map((t, i) => ({ ...t, order: i + 1 }));
     const done = todos.filter((t) => t.done).toSorted((x, y) => (y.doneAt ?? 0) - (x.doneAt ?? 0)).map((t) => ({ ...t, order: null }));
     return [...open, ...done];
   }
   const listed = (id: string) => list().find((t) => t.id === id);
 
-  // Moves a todo to place `order` among the open todos, 0 and 1 both first. Done todos keep their spot in
-  // the array, so reopening one puts it back about where it was.
+  // Moves a todo to place `order` among the open todos, 0 and 1 both first. A wait still lists after your own
+  // todos. Done todos keep their spot in the array, so reopening one puts it back about where it was.
   function moveTo(t: Todo, order: number) {
     todos = todos.filter((x) => x !== t);
-    const before = todos.filter((x) => !x.done)[Math.max(order, 1) - 1];
+    const before = openInOrder()[Math.max(order, 1) - 1];
     todos.splice(before ? todos.indexOf(before) : todos.length, 0, t);
   }
 

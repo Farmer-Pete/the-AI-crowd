@@ -181,3 +181,17 @@ test("one todo is active at a time, a tick ends it, and the next-todo key goes r
   assert.equal(nextTodo(todos.list()), undefined, "only a wait on someone else is left: nothing for the key");
   await cleanup(todos);
 });
+
+test("a wait on someone else lists after your own todos, so #n reads top to bottom on the page", async () => {
+  const { open, cleanup } = await setup();
+  const todos = open();
+  const legal = todos.add({ text: "Hear back: legal", agentId: null, kind: "external", waitingOn: { who: "Legal" } });
+  todos.add({ text: "Set: points", agentId: null });
+  todos.add({ text: "Answer: A", agentId: null, order: 1 });
+  assert.deepEqual(texts(todos.list()), ["1 Answer: A", "2 Set: points", "3 Hear back: legal"]);
+  todos.update(legal?.id ?? "", { order: 1 });
+  assert.deepEqual(texts(todos.list()), ["1 Answer: A", "2 Set: points", "3 Hear back: legal"], "even when moved to the top");
+  todos.update(legal?.id ?? "", { kind: "ask" });
+  assert.deepEqual(texts(todos.list()), ["1 Hear back: legal", "2 Answer: A", "3 Set: points"], "an ask again, it takes the place it was given");
+  await cleanup(todos);
+});

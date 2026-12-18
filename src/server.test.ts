@@ -241,7 +241,8 @@ test("GET /api/wait answers at once when the session is already there, unless af
   const later = await waitFor("agent=owner&until=urgent&after=now&timeout=1");
   assert.equal(later.body.reason, "timeout");
   assert.equal(later.body.state, "permission");
-  assert.ok(later.body.waitedMs >= 1000);
+  // A Node timer can fire a millisecond or so early by Date.now(), so a 1 s wait may say 999.
+  assert.ok(later.body.waitedMs >= 990, `waited ${later.body.waitedMs} ms`);
 });
 
 test("GET /api/wait with no states answers on the next change", async () => {
@@ -404,12 +405,15 @@ test("a wait's deadline is a time, and a wait may run up to 6 hours", async () =
   const soon = await waitFor(`agent=owner&until=question&after=now&deadline=${started + 400}`);
   assert.equal(soon.body.reason, "timeout");
   assert.ok(Date.now() - started >= 380 && Date.now() - started < 2000, `answered after ${Date.now() - started} ms`);
+  const asked = Date.now();
   const long = fetch(`${base}/api/wait?agent=owner&until=question&after=now&timeout=86400`);
   const longOne = async () => (await eventsOf("type=wait.start&agent=owner")).find((e) => "deadline" in e && e.deadline > started + 3600_000);
   let opened = await longOne();
   for (let i = 0; i < 30 && !opened; i++) { await pause(100); opened = await longOne(); }
   assert.ok(opened && "deadline" in opened);
-  assert.ok(Math.abs(opened.deadline - opened.at - 6 * 3600_000) < 1000, "a day is cut to 6 hours");
+  // The deadline is set when the request comes in, but wait.start is logged once the caller is traced,
+  // which can take a second or more, so the deadline is checked against the time around the request.
+  assert.ok(opened.deadline >= asked + 6 * 3600_000 && opened.deadline <= Date.now() + 6 * 3600_000, "a day is cut to 6 hours");
   assert.equal(opened.caller?.agent, "owner", "and the log knows who waits");
   await hook("PreToolUse", "owner", { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Ship it?" }] } });
   assert.equal(((await (await long).json()) as WaitReply).reason, "matched");
