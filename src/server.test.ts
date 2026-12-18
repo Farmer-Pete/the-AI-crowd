@@ -460,3 +460,22 @@ test("a wait retried across a restart still answers, and the log says the first 
   assert.deepEqual(servers.slice(-2).map((e) => "op" in e && e.op), ["stop", "start"]);
   assert.ok((await readdir(join(home, ".config", "the-ai-crowd", "events"))).length >= 1, "the log is on disk");
 });
+
+test("a second server on the same port and config stops before it writes to the events log", async () => {
+  const dir = join(home, ".config", "the-ai-crowd", "events");
+  const second = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/server.ts"], {
+    cwd: new URL("..", import.meta.url),
+    env: { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), PATH: `${join(home, "bin")}:/usr/bin:/bin`, AI_CROWD_PORT: new URL(base).port },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let said = "";
+  second.stderr?.on("data", (d: Buffer) => { said += d.toString(); });
+  const code = await new Promise((r) => second.on("exit", r));
+  const lines = (await Promise.all((await readdir(dir)).map((f) => readFile(join(dir, f), "utf8")))).join("").split("\n").filter(Boolean);
+  const events = lines.map((l) => JSON.parse(l) as CrowdEvent);
+  assert.ok(!events.some((e) => e.type === "server" && e.pid === second.pid), "no line from the second server");
+  const seqs = events.map((e) => e.seq);
+  assert.equal(new Set(seqs).size, seqs.length, "every seq in the log is unique");
+  assert.equal(code, 1);
+  assert.match(said, /Is The AI Crowd already running\?/);
+});

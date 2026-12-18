@@ -19,6 +19,7 @@ import { folderTrusted } from "./trust.ts";
 import { demoAgents, demoTodos } from "./demo.ts";
 import { createWorkspace, focus, matchPane, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
 import { readRegistry } from "./registry.ts";
+import { serially } from "./serial.ts";
 import { readShortcuts } from "./shortcuts.ts";
 import { renderChips, renderList, renderTodos } from "./render.ts";
 import { createStore, type HookEvent, type Store } from "./store.ts";
@@ -57,7 +58,6 @@ const todos = createTodos(TODOS_PATH);
 // Everything that happens, in one append-only log (see events.ts), and what turns the office into events.
 const events = await createEvents(EVENTS_DIR);
 const observer = createObserver(events);
-events.record({ type: "server", op: "start", pid: process.pid });
 // A session's flag is the first open todo linked to it.
 const store = createStore(Date.now, todos.flagOf);
 // Requests to GET /api/wait and POST /api/spawn, and sessions that ended lately. Hook events settle them
@@ -90,7 +90,9 @@ let shortcuts: Shortcuts = { toggle: null, focus: null };
 
 // ---- sources ----------------------------------------------------------------
 
-async function pollRegistry() {
+// One read at a time (see serial.ts): a read that finished late would undo a newer one.
+const pollRegistry = serially(readSessions);
+async function readSessions() {
   const regs = await readRegistry();
   const [panes, ttys] = await Promise.all([readPanes(), ttysOf(regs.map((r) => r.pid))]);
   const entries = await Promise.all(regs.map(async (reg) => ({
@@ -504,10 +506,11 @@ function sendToast(res: ServerResponse, text: string) {
   res.end(text ? toast(text) : "");
 }
 
-// The first registry read comes before the server listens, so a wait retried across a restart finds its session.
-await pollRegistry();
+// Requests wait for the first registry read, so a wait retried across a restart finds its session.
+const ready = Promise.withResolvers<void>();
 
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
+  await ready.promise;
   const url = new URL(req.url ?? "/", `http://${HOST}`);
   const path = url.pathname;
   try {
@@ -597,11 +600,22 @@ createServer(async (req, res) => {
     if (!res.headersSent) res.writeHead(400);
     res.end();
   }
-}).listen(PORT, HOST, () => {
-  // The tests wait for this first line to know the server is up.
-  console.log(`The AI Crowd is in the basement: http://localhost:${PORT}`);
-  console.log(`Settings: ${CONFIG_PATH}`);
 });
+
+// The port comes before the first line in the events log. A second server started on the same config
+// stops here, so two servers never number events in one log.
+try {
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(PORT, HOST, resolve); });
+} catch (err) {
+  console.error(`Couldn't listen on ${HOST}:${PORT}. Is The AI Crowd already running?`, err);
+  process.exit(1);
+}
+events.record({ type: "server", op: "start", pid: process.pid });
+await pollRegistry();
+ready.resolve();
+// The tests wait for this first line to know the server is up.
+console.log(`The AI Crowd is in the basement: http://localhost:${PORT}`);
+console.log(`Settings: ${CONFIG_PATH}`);
 
 const refreshShortcuts = async () => { shortcuts = await readShortcuts(); };
 refreshShortcuts();
