@@ -500,12 +500,11 @@ function check(c: TodoChange, old: ListedTodo | undefined): Reply | undefined {
 
 // ---- what the server does on its own -------------------------------------------
 
-// After each look at the office: tick the dialog todos of sessions that stopped asking, and the todo you
-// started on while one asked, unless it left instead of being answered. Tick the active todo when you type
-// in its session, push your first prompt in a watched session, and make todos of asks that outlast the
-// grace period. It reads the events
-// the look logged, so a restart picks up where it left off: the first look after one logs what changed
-// while the server was down. A todo change it makes looks again, so it never runs inside itself.
+// After each look at the office: tick the dialog todos of sessions that stopped asking, ended included,
+// and the todo you started on while one asked, unless it ended instead of being answered. Tick the active
+// todo when you type in its session, push your first prompt in a watched session, and make todos of asks
+// that outlast the grace period. It reads the events the look logged, so a restart picks up where it left
+// off: the first look after one logs what changed while the server was down. A todo change it makes looks again, so it never runs inside itself.
 let reacted = events.last();
 let reacting = false;
 function react(view: ViewAgent[]) {
@@ -516,7 +515,8 @@ function react(view: ViewAgent[]) {
     reacted = events.last();
     for (const e of fresh) {
       if (e.type === "dialog.close") {
-        // Its dialog todos, and the todo you started on while it asked, unless the session ended instead.
+        // Its dialog todos, even when the session ended, since nothing is left to answer, and the todo you
+        // started on while it asked, unless the session ended instead.
         const asked = e.at - e.ms;
         for (const t of todos.list()) {
           if (t.order === null || t.agentId !== e.agent) continue;
@@ -564,8 +564,8 @@ async function push(reason: "dialog" | "turn", agent: string, todo: string | nul
 
 // Your prompt in a session goes to the pushTo session when it's the first since that session became
 // watched: an open todo links to it, you started on a todo for it (a click or the next-todo key), or the
-// pushTo session waited on it, those two in the last triggerHorizonH hours. Later prompts there go to the feed only, until the next of those.
-// A push that failed doesn't count, so the next prompt there tries again.
+// pushTo session waited on it, those two in the last triggerHorizonH hours. Later prompts there go to the
+// feed only, until the next of those. A push that failed doesn't count, so the next prompt there tries again.
 const pushingTurn = new Set<string>();
 function pushTurn(agent: string, at: number, text: string) {
   if (!settings.pushTo) return;
@@ -584,7 +584,7 @@ function pushTurn(agent: string, at: number, text: string) {
   pushingTurn.add(key);
   push("turn", agent, null,
     `A human prompt in "${a.title}", which is watched: "${short(text, 300)}"\n` +
-    `Later prompts there go to GET /api/feed only, until a new todo for it, a todo click, or a wait of yours on it.`)
+    `Later prompts there go to GET /api/feed only, until a new todo for it, you start on one (a click or the next-todo key), or a wait of yours on it.`)
     .finally(() => pushingTurn.delete(key));
 }
 
