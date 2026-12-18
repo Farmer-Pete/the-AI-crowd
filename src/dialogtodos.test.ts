@@ -24,4 +24,5 @@ test("the todo's text is the action and its detail the whole ask", () => {
     { text: "Answer: Store it as JSON or table?", agentId: "s", kind: "dialog", detail: "Backports asks:\n\nStore it as\n JSON or table?" });
   assert.equal(dialogTodo({ id: "s", title: "t" }, ask(0, { kind: "permission", ask: "Bash gh pr merge 737" })).text, "Allow or deny: Bash gh pr merge 737");
   assert.equal(dialogTodo({ id: "s", title: "t" }, ask(0, { ask: "x".repeat(300) })).text.length, 160);
+  assert.equal(dialogTodo({ id: "s", title: "t" }, ask(0, { ask: "Ring\u0007 the \u001b[1mbell?" })).text, "Answer: Ring the [1mbell?", "no control characters, which the list's rules refuse");
 });

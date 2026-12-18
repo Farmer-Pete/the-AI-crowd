@@ -135,7 +135,7 @@ test("waitingOn.since defaults to the time of the change", async () => {
   await cleanup(todos);
 });
 
-test("a saved todo that fails the rules for a new one is dropped from the file when the list loads", async () => {
+test("a saved todo that fails the rules for a new one leaves the list when it loads, and the file with the next change", async () => {
   const { path, open, cleanup } = await setup();
   const good = { id: "good", text: "Set: SEG-657 story points", agentId: "s1", kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 1, updatedAt: 1, doneAt: null };
   const fails = [
@@ -147,7 +147,11 @@ test("a saved todo that fails the rules for a new one is dropped from the file w
   await writeFile(path, JSON.stringify([good, ...fails]));
   const todos = open();
   assert.deepEqual(todos.list().map((x) => x.id), ["good"]);
+  const ids = async () => JSON.parse(await readFile(path, "utf8")).map((x: Todo) => x.id);
   await todos.saved();
-  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).map((x: Todo) => x.id), ["good"], "the file is rewritten without them");
+  assert.equal((await ids()).length, 5, "loading never writes");
+  const added = todos.add({ text: "Answer: B", agentId: "s2" });
+  await todos.saved();
+  assert.deepEqual(await ids(), ["good", added?.id], "the next change rewrites the file without them");
   await cleanup(todos);
 });

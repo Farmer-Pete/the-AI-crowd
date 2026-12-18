@@ -51,11 +51,13 @@ setInterval(() => {}, 1e6);`;
 
 // The fake cmux: a workspace with the owner's terminal and a browser tab, a manager's workspace, and
 // workspace create, which runs the fake claude unless the name says never. It parses the command line the
-// way a shell would quote it. agent message writes what it's given to cmux-messages.jsonl, and agent inbox
+// way a shell would quote it. agent message writes what it's given to cmux-messages.jsonl (one with FAIL
+// in it fails instead), and agent inbox
 // holds one message for SURF-DOCS, sent 30 s ago.
 const FAKE_CMUX = (node: string) => `#!${node}
 const args = process.argv.slice(2);
 if (args[0] === "agent" && args[1] === "message") {
+  if (args.at(-1).includes("FAIL")) { process.stderr.write("cmux: no such surface"); process.exit(1); }
   require("fs").appendFileSync(process.env.HOME + "/cmux-messages.jsonl", JSON.stringify(args.slice(2)) + "\\n");
   process.exit(0);
 }
@@ -582,7 +584,7 @@ test("an ask that outlasts the grace period becomes a todo, the manager hears of
   assert.deepEqual((await getJson<Feed>(`/api/feed?after=${feed.next}`)).body.items, [], "next is the cursor");
 });
 
-test("your first prompt in a session you clicked a todo for goes to the manager; the rest fold into one feed item", async () => {
+test("your first prompt in a session you clicked a todo for goes to the manager, the next one if that push fails; the rest fold into one feed item", async () => {
   // A fresh session, so no earlier click or todo watches it.
   const cwd = join(home, "work", "fresh");
   await mkdir(cwd, { recursive: true });
@@ -601,18 +603,21 @@ test("your first prompt in a session you clicked a todo for goes to the manager;
   assert.equal((await pushes()).length, 1, "a session nobody watches: no push");
 
   assert.equal(await pagePost(`/api/jump/${id}?via=todo&client=tab-2`), 200);
+  await type("u-0", "FAIL to reach the manager");
+  const failed = await until("the failed push", async () => (await eventsOf(`type=push&after=${mark}`)).find((e) => e.type === "push" && !e.ok));
+  assert.deepEqual(failed.type === "push" && [failed.reason, failed.error], ["turn", "cmux: no such surface"]);
   await type("u-1", "Yes, ship 753 now");
   const sent = await until("the turn push", async () => ((await pushes()).length === 2 ? pushes() : undefined));
   assert.match(sent[1]?.[4] ?? "", /^A human prompt in "fresh", which is watched: "Yes, ship 753 now"/);
   await pause(2200);
   await type("u-2", "And tag it");
-  await until("the third prompt", () => turns(3));
+  await until("the fourth prompt", () => turns(4));
   await pause(300);
-  assert.equal((await pushes()).length, 2, "only the first prompt after the click is pushed");
+  assert.equal((await pushes()).length, 2, "only the first prompt after the click that reached the manager is pushed");
 
   type Feed = { items: { type: string; summary: string; turns?: { count: number; uuids: string[] } }[] };
   const folded = (await getJson<Feed>(`/api/feed?after=${mark}`)).body.items.filter((i) => i.type === "turns");
-  assert.equal(folded.length, 1, "three prompts seconds apart are one item");
-  assert.deepEqual(folded[0]?.turns?.uuids, ["u-before", "u-1", "u-2"]);
-  assert.match(folded[0]?.summary ?? "", /^3 human prompts in fresh over \d+ s, first "Not watched yet", last "And tag it"$/);
+  assert.equal(folded.length, 1, "four prompts seconds apart are one item");
+  assert.deepEqual(folded[0]?.turns?.uuids, ["u-before", "u-0", "u-1", "u-2"]);
+  assert.match(folded[0]?.summary ?? "", /^4 human prompts in fresh over \d+ s, first "Not watched yet", last "And tag it"$/);
 });

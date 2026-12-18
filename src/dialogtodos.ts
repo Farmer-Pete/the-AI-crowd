@@ -7,9 +7,10 @@ import type { Dialog } from "./observe.ts";
 import { short } from "./transcript.ts";
 import type { ListedTodo, ViewAgent } from "./types.ts";
 
-// The todo for an ask: the action as its text, and the whole ask as its detail.
+// The todo for an ask: the action as its text, and the whole ask as its detail. The text is one line with
+// no control characters, as the list's rules ask of every todo.
 export function dialogTodo(a: Pick<ViewAgent, "id" | "title">, d: Dialog) {
-  const ask = d.ask.replace(/\s+/g, " ").trim() || "(it gave no text)";
+  const ask = d.ask.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim() || "(it gave no text)";
   return {
     text: short(d.kind === "question" ? `Answer: ${ask}` : `Allow or deny: ${ask}`, 160),
     agentId: a.id,

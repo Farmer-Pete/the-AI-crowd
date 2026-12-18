@@ -119,13 +119,11 @@ export function createTodos(path: string, clock: () => number = Date.now) {
     }).catch((e: unknown) => { console.error(`Couldn't save the to-do list to ${path}:`, e); });
   }
 
-  // A todo that fails the rules leaves the file at once. The server's log keeps each in full, for its
-  // manager to add again.
+  // A todo that fails the rules leaves the list, and the file with the next change. The server's log
+  // keeps each in full, for its manager to add again. Loading never writes: a second server that won't
+  // get the port loads the list too.
   const dropped = saved.filter((x) => !revive(x));
-  if (dropped.length) {
-    console.error(`Dropped ${dropped.length} saved todos that don't meet the rules for a new one:\n${dropped.map((x) => JSON.stringify(x)).join("\n")}`);
-    save();
-  }
+  if (dropped.length) console.error(`Dropped ${dropped.length} saved todos that don't meet the rules for a new one:\n${dropped.map((x) => JSON.stringify(x)).join("\n")}`);
 
   // Open todos in list order, then done ones, the latest first.
   function list(): ListedTodo[] {

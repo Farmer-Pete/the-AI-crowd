@@ -136,7 +136,7 @@ A todo has:
 | `done`, `order` | Whether it's done, and its place among the open todos, 1 first, or `null` once done. |
 | `id`, `createdAt`, `updatedAt`, `doneAt` | Its id, and times in epoch milliseconds. |
 
-A new todo must have `text` and `agentId`, and an `external` one `waitingOn.who`. Leaving `agentId` out is a `400`, because a todo that can't jump to its session leaves you to find it yourself: send `null` to say it has none. A saved todo is held to the same rules: when the server starts, it drops any that fails them from `todos.json` and prints each in full to its log, so the manager that keeps it can add it again.
+A new todo must have `text` and `agentId`, and an `external` one `waitingOn.who`. Leaving `agentId` out is a `400`, because a todo that can't jump to its session leaves you to find it yourself: send `null` to say it has none. A saved todo is held to the same rules: when the server starts, it drops any that fails them from the list and prints each in full to its log, so the manager that keeps it can add it again. The next change to the list leaves them out of `todos.json`.
 
 When a session asks you something, a question or a permission prompt, for longer than `dialogGraceS` (20 seconds; it and the other numbers below are keys in `~/.config/the-ai-crowd/config.json`), the server adds a `dialog` todo linked to it, `Answer: <the question>` or `Allow or deny: <the command>`, with the whole ask as its `detail`. When the session stops asking, the todo ticks itself. An ask you answer in time never reaches the list, a session with an open todo already gets none, a todo you delete isn't made again for the same ask, and managers never get one.
 

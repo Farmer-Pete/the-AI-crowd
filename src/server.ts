@@ -468,7 +468,7 @@ function react(view: ViewAgent[]) {
   if (reacting) return;
   reacting = true;
   try {
-    const fresh = events.query({ after: reacted, limit: Infinity });
+    const fresh = events.query({ after: reacted, limit: Infinity }).events;
     reacted = events.last();
     for (const e of fresh) {
       if (e.type === "dialog.close") {
@@ -476,7 +476,7 @@ function react(view: ViewAgent[]) {
       } else if (e.type === "human-turn") pushTurn(e.agent, e.at, e.text);
     }
     const madeSince = (agent: string, at: number) =>
-      events.query({ types: new Set(["todo"]), agent, since: at - 1, limit: Infinity }).some((x) => x.type === "todo" && x.op === "create" && x.by === "auto:dialog");
+      events.query({ types: new Set(["todo"]), agent, since: at - 1, limit: Infinity }).events.some((x) => x.type === "todo" && x.op === "create" && x.by === "auto:dialog");
     for (const { agent, dialog } of dueDialogs(Date.now(), settings.dialogGraceS * 1000, observer.openDialogs(), view, todos.list(), madeSince)) {
       const t = makeTodo(dialogTodo(agent, dialog), "auto:dialog", null);
       if (!t) continue;
@@ -489,10 +489,10 @@ function react(view: ViewAgent[]) {
   }
 }
 
-// The session pushes go to, when pushTo names one that's running.
+// The session pushes go to, when pushTo names one that's running. One that ended doesn't count.
 function pushTarget(): Listed | undefined {
   if (!settings.pushTo) return undefined;
-  const f = findAgent(settings.pushTo);
+  const f = lookup(settings.pushTo, live());
   return "found" in f ? f.found : undefined;
 }
 
@@ -510,19 +510,21 @@ async function push(reason: "dialog" | "turn", agent: string, todo: string | nul
 // Your prompt in a session goes to the pushTo session when it's the first since that session became
 // watched: an open todo links to it, you clicked a todo for it, or the pushTo session waited on it, those
 // two in the last triggerHorizonH hours. Later prompts there go to the feed only, until the next of those.
+// A push that failed doesn't count, so the next prompt there tries again.
 const pushingTurn = new Set<string>();
 function pushTurn(agent: string, at: number, text: string) {
+  if (!settings.pushTo) return;
   const target = pushTarget();
   const a = store.view().find((x) => x.id === agent);
-  if (!target || !a || a.manager || agent === target.id) return;
+  if (!a || a.manager || agent === target?.id) return;
   const linked = todos.list().filter((t) => t.order !== null && t.agentId === agent && t.createdAt < at).map((t) => t.createdAt);
-  const recent = events.query({ agent, since: at - settings.triggerHorizonH * 3600_000, limit: Infinity })
-    .filter((e) => e.at < at && ((e.type === "click" && e.via === "todo") || (e.type === "wait.start" && e.caller?.agent === target.id)))
+  const recent = events.query({ agent, since: at - settings.triggerHorizonH * 3600_000, limit: Infinity }).events
+    .filter((e) => e.at < at && ((e.type === "click" && e.via === "todo") || (e.type === "wait.start" && target && e.caller?.agent === target.id)))
     .map((e) => e.at);
   if (!linked.length && !recent.length) return;
   const trigger = Math.max(...linked, ...recent);
   const key = `${agent} ${trigger}`;
-  const pushed = events.query({ types: new Set(["push"]), agent, since: trigger, limit: Infinity }).some((e) => e.type === "push" && e.reason === "turn");
+  const pushed = events.query({ types: new Set(["push"]), agent, since: trigger, limit: Infinity }).events.some((e) => e.type === "push" && e.reason === "turn" && e.ok);
   if (pushed || pushingTurn.has(key)) return;
   pushingTurn.add(key);
   push("turn", agent, null,
@@ -553,11 +555,11 @@ function feed(url: URL): Reply {
   const num = (k: string) => (url.searchParams.get(k) === null ? undefined : Number(url.searchParams.get(k)));
   const after = num("after"), since = num("since");
   if ([after, since].some((n) => n !== undefined && !Number.isFinite(n))) return bad(400, "after is the next from an earlier answer, and since is a time in epoch milliseconds.");
-  const all = events.query({ types: new Set(FEED_TYPES), after, since, limit: Infinity });
+  const all = events.query({ types: new Set(FEED_TYPES), after, since, limit: Infinity }).events;
   const read = all.slice(0, FEED_EVENTS_MAX);
   const names = new Map<string, string>();
-  for (const e of events.query({ types: new Set(["session"]), limit: Infinity })) if (e.type === "session") names.set(e.agent, e.title);
-  for (const a of everyone()) names.set(a.id, a.name ?? a.title);
+  for (const e of events.query({ types: new Set(["session"]), limit: Infinity }).events) if (e.type === "session") names.set(e.agent, e.title);
+  for (const a of [...live(), ...departures.list()]) names.set(a.id, a.name ?? a.title);
   const managers = new Set(store.view().filter((a) => a.manager).map((a) => a.id));
   const items = feedItems(read, (id) => names.get(id) ?? null, settings.feedCollapseMin * 60_000, (id) => managers.has(id));
   return { status: 200, body: { now: Date.now(), next: read.at(-1)?.seq ?? after ?? events.last(), more: all.length > read.length, items } };
