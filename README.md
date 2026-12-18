@@ -52,7 +52,7 @@ In the Dock, ⌥⌘B shows or hides it, and ⇧⌘E focuses it with the top agen
 
 A manager session, or any script on this machine, can read the office as JSON. Every endpoint answers only requests addressed to `localhost` or `127.0.0.1`. All of them only read, except `POST /api/spawn`, which opens a new session, and the to-do list's `POST` and `DELETE`.
 
-Wherever a call takes a session id, it also takes the session's `name` (any case) or the first 4 or more characters of its id. A todo id works the same way, by its first characters. When a name or a prefix fits more than one, the answer is `409` with `matches`, the ones it fits, so you can pick.
+Wherever a call takes a session id, it also takes the session's `name` (any case) or the first 4 or more characters of its id. A todo id works the same way, by its first characters. A live session comes first: a name that fits one finds it, even when a session that ended in the last 30 minutes had the same name. When a name or a prefix fits more than one, the answer is `409` with `matches`, the ones it fits, so you can pick.
 
 **`GET /api/agents`** lists every session. Each entry has what the page shows (`state`, `tier`, `activity`, `label`, `detail`, `helpers`, `shells`, `since`) plus:
 
@@ -158,7 +158,7 @@ The server writes down what happens in the office, so you can later ask how long
 
 `caller` names the session that sent an API request: the server follows the request's connection to the process that made it, then up its parent processes to a Claude Code session. It's `null` when that fails, and `agent` is `null` for a program outside any session.
 
-**`GET /api/events`** reads the last 7 days of it, oldest first, at most 500 events (`limit`, up to 5000, keeps the newest). The answer's `last` is the newest `seq`, to pass as `after` next time.
+**`GET /api/events`** reads the last 7 days of it, oldest first, at most 500 events (`limit`, up to 5000). Past the limit it keeps the newest, but with `after` it keeps the oldest, so you can page through: pass the last event's `seq` as the next `after` while the answer's `more` is `true`. The answer's `last` is the newest `seq` in the log.
 
 | Parameter | Meaning |
 |---|---|

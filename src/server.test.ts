@@ -429,6 +429,17 @@ test("a session that ends is listed as gone, and a wait on it says gone", async 
   assert.equal((await findIn("owner", "/api/agents?state=gone"))?.flag, null, "and ticking it off clears that");
 });
 
+test("a name finds the live session that has it, not one with the same name that ended", async () => {
+  await session("successor", process.pid, join(home, "work", "api"), { name: "SEG-387 fixer", nameSource: "user", status: "idle", statusUpdatedAt: Date.now() }, []);
+  for (let i = 0; i < 50 && !(await findIn("successor")); i++) await pause(100);
+  const named = await getJson<{ id: string }>("/api/agents/seg-387%20fixer/last");
+  assert.deepEqual([named.status, named.body.id], [200, "successor"]);
+  assert.equal((await getJson<{ id: string }>("/api/agents/owner/last")).body.id, "owner", "the ended one is still found by its id");
+  await rm(join(home, ".claude", "sessions", `${process.pid}.json`));
+  await hook("SessionEnd", "successor");
+  assert.equal((await getJson("/api/agents/seg-387%20fixer/last")).status, 409, "once both ended, the name fits two");
+});
+
 test("the to-do list and its flags survive a restart", async () => {
   const saved = await todoList();
   server?.kill();

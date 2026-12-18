@@ -218,8 +218,10 @@ function latest(recs: Rec[]): Transcript {
 
 // The session's message queue, oldest first. Claude Code records each change as a queue-operation:
 // enqueue adds a message, dequeue takes the oldest for the next step, remove takes a given one out
-// (such as one absorbed into the turn already running). The tail may start after an enqueue, so a
-// dequeue with nothing to take is skipped.
+// (such as one absorbed into the turn already running), and popAll empties the queue. A message from
+// another session is enqueued with no content but removed with it, so a remove that names no waiting
+// message takes the oldest one without content. The tail may start after an enqueue, so a dequeue or
+// remove with nothing to take is skipped.
 function queueOf(recs: Rec[]): { queued: number; oldestQueuedAt?: number } {
   const waiting: { at: number; content: unknown }[] = [];
   for (const rec of recs) {
@@ -227,9 +229,10 @@ function queueOf(recs: Rec[]): { queued: number; oldestQueuedAt?: number } {
     if (rec.operation === "enqueue") waiting.push({ at: timeOf(rec) || 0, content: rec.content });
     else if (rec.operation === "dequeue") waiting.shift();
     else if (rec.operation === "remove") {
-      const i = waiting.findIndex((w) => w.content === rec.content);
+      const same = waiting.findIndex((w) => w.content === rec.content);
+      const i = same >= 0 ? same : waiting.findIndex((w) => w.content === undefined);
       if (i >= 0) waiting.splice(i, 1);
-    }
+    } else if (rec.operation === "popAll") waiting.length = 0;
   }
   return { queued: waiting.length, oldestQueuedAt: waiting[0]?.at || undefined };
 }

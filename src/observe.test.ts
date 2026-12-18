@@ -21,7 +21,7 @@ async function watch(fn: (o: ReturnType<typeof createObserver>, setNow: (n: numb
   try {
     await fn(createObserver(log, () => now), (n) => { now = n; }, dir);
     await log.written();
-    return log.query({ limit: 100 }).map(({ seq: _s, at: _a, ...e }: CrowdEvent) => e);
+    return log.query({ limit: 100 }).events.map(({ seq: _s, at: _a, ...e }: CrowdEvent) => e);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -97,7 +97,7 @@ test("your prompt in a session is logged once, even across a restart", async () 
     second.observe([desk("a", "working", 0)], seen("u1"));
     second.observe([desk("a", "working", 0)], seen("u2"));
     await log2.written();
-    const turns = (await createEvents(dir)).query({ types: new Set(["human-turn"]), limit: 10 });
+    const turns = (await createEvents(dir)).query({ types: new Set(["human-turn"]), limit: 10 }).events;
     assert.deepEqual(turns.map((e) => "uuid" in e && e.uuid), ["u1", "u2"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -122,7 +122,7 @@ test("after a restart the log picks up where it left off: no second start or dia
     now = 91_000;
     second.observe([desk("a", "working", 91_000)], () => ({ queued: 1 }));
     await log2.written();
-    const after = log2.query({ limit: 100 }).filter((e) => e.at >= 61_000).map(({ seq: _s, at: _a, ...e }: CrowdEvent) => e);
+    const after = log2.query({ limit: 100 }).events.filter((e) => e.at >= 61_000).map(({ seq: _s, at: _a, ...e }: CrowdEvent) => e);
     assert.deepEqual(after, [
       { type: "session", op: "end", agent: "b", title: "B", cwd: "~/b" },
       { type: "state", agent: "a", from: "question", to: "working", msInFrom: 90_000, detail: "" },

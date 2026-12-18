@@ -129,7 +129,7 @@ test("the newest human prompt's uuid and text come with it, so a relayed approva
   assert.deepEqual([t.promptUuid, t.promptText], ["u-new", "Merge all four"], "a peer's message is not your prompt");
 });
 
-const op = (operation: string, content: string, at: string) => line({ type: "queue-operation", operation, content, timestamp: at });
+const op = (operation: string, content: string | undefined, at: string) => line({ type: "queue-operation", operation, content, timestamp: at });
 test("the message queue counts enqueued messages not yet taken, and when the oldest joined", () => {
   const tail = [
     op("dequeue", "from before the tail", "2026-12-18T09:00:00Z"),
@@ -142,6 +142,17 @@ test("the message queue counts enqueued messages not yet taken, and when the old
   const taken = parseTail([...tail, op("dequeue", "brief", "2026-12-18T10:03:00Z")].join("\n"));
   assert.deepEqual([taken.queued, taken.oldestQueuedAt], [1, Date.parse("2026-12-18T10:01:00Z")]);
   assert.deepEqual([parseTail("").queued, parseTail("").oldestQueuedAt], [0, undefined]);
+});
+
+test("a message from another session leaves the queue when it is removed, and popAll empties the queue", () => {
+  const tail = [
+    op("enqueue", "brief", "2026-12-18T10:00:00Z"),
+    op("enqueue", undefined, "2026-12-18T10:01:00Z"),
+    op("remove", "<cross-session-message>Demo</cross-session-message>", "2026-12-18T10:02:00Z"),
+  ];
+  const t = parseTail(tail.join("\n"));
+  assert.deepEqual([t.queued, t.oldestQueuedAt], [1, Date.parse("2026-12-18T10:00:00Z")], "the remove takes the message with no content");
+  assert.equal(parseTail([...tail, op("enqueue", undefined, "2026-12-18T10:03:00Z"), op("popAll", "", "2026-12-18T10:04:00Z")].join("\n")).queued, 0);
 });
 
 // Records shaped like Claude Code's: a launch's toolUseResult, then a queued <task-notification>.

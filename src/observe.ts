@@ -27,7 +27,7 @@ export function createObserver(events: Events, clock: () => number = Date.now) {
   // The log picks up where it left off: the sessions it saw start and not end, their latest states, and
   // their open dialogs. A restart then logs no second start or dialog.open, a dialog's wait counts from
   // when it really opened, and a session that ended while the server was down gets its end.
-  for (const e of events.query({ limit: Infinity })) {
+  for (const e of events.query({ limit: Infinity }).events) {
     if (e.type === "human-turn" && e.uuid) prompts.add(e.uuid);
     else if (e.type === "session" && e.op === "start") last.set(e.agent, { state: null, since: e.at, queued: null, title: e.title, cwd: e.cwd });
     else if (e.type === "session") { last.delete(e.agent); dialogs.delete(e.agent); }

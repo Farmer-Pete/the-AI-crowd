@@ -96,12 +96,14 @@ export async function createEvents(dir: string, clock: () => number = Date.now) 
     return e;
   }
 
-  // Oldest first. since is epoch ms; after is a seq, the cursor from an earlier answer. limit keeps the newest.
-  function query(q: EventQuery): CrowdEvent[] {
+  // Oldest first. since is epoch ms; after is a seq, the cursor from an earlier answer. Past limit, a
+  // query with after keeps the oldest, so the next page starts where this one stops; one without keeps
+  // the newest. more says events were left out.
+  function query(q: EventQuery): { events: CrowdEvent[]; more: boolean } {
     const out = kept.filter((e) =>
       (!q.types || q.types.has(e.type)) && (!q.agent || ("agent" in e && e.agent === q.agent)) &&
       (q.since === undefined || e.at > q.since) && (q.after === undefined || e.seq > q.after));
-    return out.slice(-q.limit);
+    return { events: q.after === undefined ? out.slice(-q.limit) : out.slice(0, q.limit), more: out.length > q.limit };
   }
 
   return { record, query, last: () => seq, written: () => writing };

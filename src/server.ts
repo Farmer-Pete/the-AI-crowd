@@ -13,7 +13,7 @@ import { isAbsolute } from "node:path";
 import { createDepartures, createSpawns, createWaiters, findTopic, parseStates, resolveRef, rosterEntry, type GoneAgent, type Listed } from "./api.ts";
 import { findCaller } from "./caller.ts";
 import { CONFIG_PATH, DEFAULTS, EVENTS_DIR, TODOS_PATH, applySetting, loadSettings, saveSettings } from "./config.ts";
-import { EVENT_TYPES, createEvents, type By, type Caller, type CrowdEvent } from "./events.ts";
+import { EVENT_TYPES, createEvents, type By, type Caller } from "./events.ts";
 import { createObserver } from "./observe.ts";
 import { folderTrusted } from "./trust.ts";
 import { demoAgents, demoTodos } from "./demo.ts";
@@ -227,10 +227,15 @@ const listed = (id: string): Listed | undefined => {
   return a ? entryFor(LIVE, a) : goneAgent(id);
 };
 
-// Every session a request may name: the live ones, then the ones that ended lately. A request may name
-// one by its id, its name, or the start of its id (see resolveRef).
-const everyone = (): Listed[] => [...store.view().filter((a) => a.state !== "ended").map((a) => entryFor(LIVE, a)), ...departures.list().map(reflag)];
-const findAgent = (ref: string) => resolveRef(ref, everyone(), (a) => a.id, (a) => a.name, "session", "GET /api/agents");
+// A request may name a session by its id, its name, or the start of its id (see resolveRef). The live
+// sessions come first: a name that fits one finds it, even when a session that ended lately had the
+// same name. Only a ref that fits no live session looks among the ones that ended.
+const live = (): Listed[] => store.view().filter((a) => a.state !== "ended").map((a) => entryFor(LIVE, a));
+const lookup = (ref: string, items: Listed[]) => resolveRef(ref, items, (a) => a.id, (a) => a.name, "session", "GET /api/agents");
+function findAgent(ref: string) {
+  const f = lookup(ref, live());
+  return "found" in f || f.status !== 404 ? f : lookup(ref, [...live(), ...departures.list().map(reflag)]);
+}
 const findTodo = (ref: string) => resolveRef(ref, todos.list(), (t) => t.id, () => null, "todo", "GET /api/todos");
 // A name or prefix that fits several: the answer lists them, so the caller can pick.
 const notFound = (f: { status: number; error: string; matches?: (Listed | ListedTodo)[] }): Reply => ({
@@ -465,8 +470,8 @@ function listEvents(url: URL): Reply {
   const since = num("since"), after = num("after"), limit = num("limit") ?? EVENTS_DEFAULT;
   if ([since, after].some((n) => n !== undefined && !Number.isFinite(n))) return bad(400, "since is epoch milliseconds, and after is a seq from an earlier answer.");
   if (!Number.isInteger(limit) || limit < 1) return bad(400, `limit is a whole number from 1 to ${EVENTS_MAX}.`);
-  const list: CrowdEvent[] = events.query({ types: types && new Set(types), agent, since, after, limit: Math.min(limit, EVENTS_MAX) });
-  return { status: 200, body: { now: Date.now(), last: events.last(), events: list } };
+  const { events: list, more } = events.query({ types: types && new Set(types), agent, since, after, limit: Math.min(limit, EVENTS_MAX) });
+  return { status: 200, body: { now: Date.now(), last: events.last(), more, events: list } };
 }
 
 // A program on this machine sends Host 127.0.0.1 or localhost. Anything else is a web page that
@@ -625,7 +630,11 @@ setInterval(broadcast, 1000);
 
 // On a stop, the waits still open are logged as dropped: their callers get no answer. A caller that
 // retries (see the README) asks again once the server is back.
+// Ctrl-C under npm reaches this process twice: once from the terminal, once passed on by npm.
+let stopping = false;
 function shutdown() {
+  if (stopping) return;
+  stopping = true;
   for (const [id, w] of openWaits) events.record({ type: "wait.end", wait: id, agent: w.agent, reason: "dropped", waitedMs: Date.now() - w.started });
   events.record({ type: "server", op: "stop", pid: process.pid });
   events.written().then(() => process.exit(0));
