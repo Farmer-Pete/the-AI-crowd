@@ -27,8 +27,7 @@ export type TodoChange = {
 const FIELDS = new Set(["text", "agentId", "order", "done", "kind", "detail", "waitingOn"]);
 
 // The mistakes that left a todo useless: no session to jump to, no action you could see at a glance, and
-// a wait on someone with no one named. A new todo must have each; an older one keeps what it has until a
-// change to that field.
+// a wait on someone with no one named. A new todo must have each, and so must a saved one (see revive).
 const NEEDS_AGENT = `A new todo needs agentId, so a click on it jumps to the session it's about: a session's id, its name, ` +
   `or the first 4 or more characters of its id (see GET /api/agents). For an action no session can take, such as a Jira field, send "agentId": null.`;
 const NEEDS_ACTION = `text is the action, "Verb: object", such as "Answer: JSON or table?" or "Set: SEG-657 story points": ` +
@@ -85,29 +84,28 @@ export function parseTodo(body: unknown, old?: Todo): TodoChange | { error: stri
   return out;
 }
 
-const num = (v: unknown) => (typeof v === "number" ? v : 0);
-
-// A saved todo from the file, or undefined if it isn't one. A todo saved before kinds existed is an ask.
+// A saved todo from the file, or undefined if it doesn't meet the rules a new todo must meet. There is no
+// older format: the server drops such a todo when it starts, and the manager that keeps it adds it again.
 function revive(x: unknown): Todo | undefined {
   if (typeof x !== "object" || x === null) return undefined;
   const t = x as Record<string, unknown>;
-  if (typeof t.id !== "string" || typeof t.text !== "string") return undefined;
-  const w = t.waitingOn as Record<string, unknown> | null | undefined;
+  if (typeof t.id !== "string" || typeof t.done !== "boolean" || typeof t.createdAt !== "number" || typeof t.updatedAt !== "number") return undefined;
+  const f = parseTodo({ text: t.text, agentId: t.agentId, kind: t.kind, detail: t.detail, waitingOn: t.waitingOn });
+  if ("error" in f || f.text === undefined || f.agentId === undefined || f.kind === undefined) return undefined;
   return {
-    id: t.id, text: t.text, agentId: typeof t.agentId === "string" ? t.agentId : null,
-    kind: typeof t.kind === "string" && KINDS.has(t.kind) ? (t.kind as TodoKind) : "ask",
-    detail: typeof t.detail === "string" ? t.detail : null,
-    waitingOn: w && typeof w.who === "string" ? { who: w.who, since: num(w.since) } : null,
-    done: t.done === true, createdAt: num(t.createdAt), updatedAt: num(t.updatedAt), doneAt: typeof t.doneAt === "number" ? t.doneAt : null,
+    id: t.id, text: f.text, agentId: f.agentId, kind: f.kind, detail: f.detail ?? null,
+    waitingOn: f.waitingOn ? { who: f.waitingOn.who, since: f.waitingOn.since ?? t.createdAt } : null,
+    done: t.done, createdAt: t.createdAt, updatedAt: t.updatedAt, doneAt: typeof t.doneAt === "number" ? t.doneAt : null,
   };
 }
 
 export function createTodos(path: string, clock: () => number = Date.now) {
-  let todos: Todo[] = [];
+  let saved: unknown[] = [];
   try {
-    const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
-    todos = (Array.isArray(saved) ? saved : []).flatMap((x) => revive(x) ?? []);
+    const file: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (Array.isArray(file)) saved = file;
   } catch { /* no file yet, or one that isn't JSON: start empty */ }
+  let todos = saved.flatMap((x) => revive(x) ?? []);
 
   // Writes go one after another, each to a temporary file renamed over the old one, so a crash never
   // leaves half a file. saved() resolves once everything changed so far is on disk.
@@ -119,6 +117,14 @@ export function createTodos(path: string, clock: () => number = Date.now) {
       await writeFile(`${path}.tmp`, text);
       await rename(`${path}.tmp`, path);
     }).catch((e: unknown) => { console.error(`Couldn't save the to-do list to ${path}:`, e); });
+  }
+
+  // A todo that fails the rules leaves the file at once. The server's log keeps each in full, for its
+  // manager to add again.
+  const dropped = saved.filter((x) => !revive(x));
+  if (dropped.length) {
+    console.error(`Dropped ${dropped.length} saved todos that don't meet the rules for a new one:\n${dropped.map((x) => JSON.stringify(x)).join("\n")}`);
+    save();
   }
 
   // Open todos in list order, then done ones, the latest first.

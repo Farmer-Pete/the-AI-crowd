@@ -66,13 +66,15 @@ test("a session's flag is its first open todo, at that todo's place", async () =
 test("the list is saved after every change and read back on the next start", async () => {
   const { path, open, cleanup } = await setup();
   const todos = open();
-  const a = todos.add({ text: "A", agentId: "s1" });
-  todos.add({ text: "B" });
+  const a = todos.add({ text: "Answer: A", agentId: "s1" });
+  todos.add({ text: "Set: B", agentId: null, kind: "external", waitingOn: { who: "Legal" }, detail: "**why**" });
   todos.remove(a?.id ?? "");
-  todos.add({ text: "C", order: 1 });
+  todos.add({ text: "Set: C", agentId: "s2", order: 1 });
   await todos.saved();
-  assert.deepEqual(texts(open().list()), ["1 C", "2 B"]);
-  assert.ok(!(await readFile(path, "utf8")).includes(`"A"`));
+  const back = open().list();
+  assert.deepEqual(texts(back), ["1 Set: C", "2 Set: B"]);
+  assert.deepEqual(back[1] && [back[1].kind, back[1].waitingOn, back[1].detail], ["external", { who: "Legal", since: 1000 }, "**why**"], "every field comes back");
+  assert.ok(!(await readFile(path, "utf8")).includes("Answer: A"));
   await writeFile(path, "not json");
   assert.deepEqual(open().list(), [], "a broken file starts an empty list");
   await cleanup(todos);
@@ -125,13 +127,27 @@ test("an external todo names who you wait on", () => {
   assert.match(error({ waitingOn: null }, { ...OLD, kind: "external", waitingOn: { who: "Legal", since: 0 } }), /needs waitingOn/, "an external todo can't drop its who");
 });
 
-test("waitingOn.since defaults to the time of the change, and a todo saved before kinds reads as an ask", async () => {
-  const { path, open, cleanup } = await setup();
+test("waitingOn.since defaults to the time of the change", async () => {
+  const { open, cleanup } = await setup();
   const todos = open();
   const t = todos.add({ text: "Hear back: legal", agentId: null, kind: "external", waitingOn: { who: "Legal" } });
   assert.deepEqual([t?.kind, t?.waitingOn], ["external", { who: "Legal", since: 1000 }]);
+  await cleanup(todos);
+});
+
+test("a saved todo that fails the rules for a new one is dropped from the file when the list loads", async () => {
+  const { path, open, cleanup } = await setup();
+  const good = { id: "good", text: "Set: SEG-657 story points", agentId: "s1", kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 1, updatedAt: 1, doneAt: null };
+  const fails = [
+    { ...good, id: "no-kind", kind: undefined },
+    { ...good, id: "no-agent", agentId: undefined },
+    { ...good, id: "not-an-action", text: "approve the deploy" },
+    { ...good, id: "wait-on-no-one", kind: "external" },
+  ];
+  await writeFile(path, JSON.stringify([good, ...fails]));
+  const todos = open();
+  assert.deepEqual(todos.list().map((x) => x.id), ["good"]);
   await todos.saved();
-  await writeFile(path, JSON.stringify([{ id: "old", text: "approve the deploy", agentId: "s1", done: false, createdAt: 1, updatedAt: 1, doneAt: null }]));
-  assert.deepEqual(open().get("old"), { id: "old", text: "approve the deploy", agentId: "s1", kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 1, updatedAt: 1, doneAt: null, order: 1 });
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).map((x: Todo) => x.id), ["good"], "the file is rewritten without them");
   await cleanup(todos);
 });
