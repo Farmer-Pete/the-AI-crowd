@@ -17,7 +17,8 @@ type ToolUse = { id: string; name: string; input: Rec; pending: boolean };
 // A helper the session will hear back from: a background agent or a workflow. Monitors and background
 // shells are left out: they only listen, and what they listen for may be CI, a reviewer, or you.
 export type Task = { id: string; label: string; at: number };
-// promptAt: when you last typed a prompt (a "user" record with origin.kind "human"); promptUuid and promptText
+// promptAt: when you last typed a prompt (a "user" record or a queued_command attachment with origin.kind
+// "human"); promptUuid and promptText
 // are that record's uuid and the start of what you typed.
 // shells: background shells still running, labeled with the description Claude gave the command.
 // model: the model of the latest reply. branch: the git branch of the latest record.
@@ -95,8 +96,9 @@ export function lastTurns(text: string, exchanges: number): Turn[] {
   const out: { prompt?: Turn; reply?: Turn; replyId?: string }[] = [];
   for (const rec of records(text)) {
     if (rec.isSidechain) continue;
+    // A task that finished mid-turn is queued, and the turn goes on: it starts no exchange.
     const prompt = promptOf(rec);
-    if (prompt) { out.push({ prompt }); continue; }
+    if (prompt && !(queuedOf(rec) && prompt.source === "task-notification")) { out.push({ prompt }); continue; }
     if (rec.type !== "assistant") continue;
     const said = contentOf(rec).flatMap((c) => (c.type === "text" && str(c.text)?.trim() ? [str(c.text) ?? ""] : []));
     if (!said.length) continue;
@@ -159,20 +161,36 @@ export async function readPrompts(path: string): Promise<Prompt[] | undefined> {
   }
 }
 
+// The first prompt you typed, for the scope of a session. It reads lines only until it finds one, so a long
+// transcript isn't read whole.
+export async function readFirstPrompt(path: string): Promise<string | undefined> {
+  const fh = await open(path).catch(() => undefined);
+  if (!fh) return undefined;
+  try {
+    for await (const line of fh.readLines({ autoClose: false })) {
+      const p = promptLine(line);
+      if (p?.source === "human") return p.text;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await fh.close();
+  }
+}
+
 // Only records that carry an origin count, so an old transcript that marks none has no prompts here:
 // a caller checking your words gets only what Claude Code marked as yours.
-export function promptsIn(text: string): Prompt[] {
-  const out: Prompt[] = [];
-  for (const line of text.split("\n")) {
-    // Most lines are replies, tool results, and bookkeeping. Parsing only these keeps a big file fast.
-    if (!line.includes('"origin"')) continue;
-    let rec: Rec;
-    try { rec = obj(JSON.parse(line)); } catch { continue; }
-    const uuid = str(rec.uuid);
-    const t = uuid && !rec.isSidechain && originOf(rec) ? promptOf(rec) : undefined;
-    if (uuid && t?.source) out.push(capTurn({ uuid, at: t.at, text: t.text, source: t.source, ...(t.from && { from: t.from }) }));
-  }
-  return out;
+export const promptsIn = (text: string): Prompt[] => text.split("\n").flatMap((line) => promptLine(line) ?? []);
+
+function promptLine(line: string): Prompt | undefined {
+  // Most lines are replies, tool results, and bookkeeping. Parsing only these keeps a big file fast.
+  if (!line.includes('"origin"')) return undefined;
+  let rec: Rec;
+  try { rec = obj(JSON.parse(line)); } catch { return undefined; }
+  const uuid = str(rec.uuid);
+  const t = uuid && !rec.isSidechain && originOf(rec) ? promptOf(rec) : undefined;
+  return uuid && t?.source ? capTurn({ uuid, at: t.at, text: t.text, source: t.source, ...(t.from && { from: t.from }) }) : undefined;
 }
 
 // How often a topic comes up in the transcript tail, when it last did, and the words around that last time.

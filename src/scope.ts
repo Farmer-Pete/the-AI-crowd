@@ -55,7 +55,7 @@ type Seen = { id: string; cwd: string; names: string[]; promptUuid?: string };
 // firstPrompt reads the first prompt you typed in a session, from its transcript.
 export function createScopes(events: Events, teamDirs: () => string[], firstPrompt: (id: string, cwd: string) => Promise<string | undefined>) {
   const known = new Map<string, Scope>();
-  for (const e of events.query({ types: new Set(["session.scope"]), limit: Infinity })) {
+  for (const e of events.query({ types: new Set(["session.scope"]), limit: Infinity }).events) {
     if (e.type === "session.scope") known.set(e.agent, { scope: e.scope, reason: e.reason });
   }
   // The latest prompt each undecided session had when its transcript was last read, so it's read again
@@ -65,6 +65,7 @@ export function createScopes(events: Events, teamDirs: () => string[], firstProm
   function decide(id: string, s: Scope) {
     if (known.has(id)) return;
     known.set(id, s);
+    read.delete(id);
     events.record({ type: "session.scope", agent: id, ...s });
   }
 

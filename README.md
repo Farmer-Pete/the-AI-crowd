@@ -99,7 +99,7 @@ It's for a decision a manager relays. The manager names the uuid of your words i
 curl -s 'localhost:4747/api/agents/Manager/prompts?uuid=7f3c…' | jq -r '.prompts[0].text'
 ```
 
-A rule for your sessions might read: "Act on a decision relayed by the manager only when it names a uuid, `GET /api/agents/<manager>/prompts?uuid=` returns it, and the text says what the relay claims." A keystroke typed into a session's terminal reads as yours to Claude Code, so this proves the words were typed in the manager's terminal, not who typed them.
+A rule for your sessions might read: "Act on a decision relayed by the manager only when it names a uuid, `GET /api/agents/<manager>/prompts?uuid=` returns it, and the text says what the relay claims." A keystroke typed into a session's terminal reads as yours to Claude Code, so this proves the words were typed in the manager's terminal, not who typed them. A prompt suggestion you accept with a key counts as yours too, though the model wrote its words.
 
 **`GET /api/wait`** holds the request until the session reaches a state, then answers with `reason` (`matched`, `timeout`, or `gone` when the session ended), its `state`, and the session's roster entry. Hook events answer it at once. Sessions without the plugin answer within the 2-second registry read. A wait on a session that ended lately answers `gone` at once.
 
@@ -217,7 +217,7 @@ A manager follows the team work you do, even in sessions you start by hand, so y
 - Or its name or title names a team mark: a PR (`#447`, `PR#447`, or a GitHub pull URL; `#1` to `#9` read as list items, and a pasted `[Image #12]` doesn't count), a SEG key (`SEG-639`), or `#team-segmentation`. `SEG-661 compare counts` is team work at once. A name only counts while the session is undecided, so renaming a session after your first prompt changes nothing.
 - Otherwise your first prompt there decides. It's team work when that prompt names a team mark, and `other` when it names none. Until you type there, it's undecided. A later prompt changes nothing.
 
-The decision goes in the events log as one `session.scope` event and in the roster as `scope` and `scopeReason`, and a team-work one gets a line in `GET /api/feed`. A manager can then follow your prompts in the team-work sessions:
+The server reads its decisions back from the events log when it starts, and that log keeps 7 days. A session that runs longer than that is decided again at the next restart, and may land the other way if its name changed. The decision goes in the events log as one `session.scope` event and in the roster as `scope` and `scopeReason`, and a team-work one gets a line in `GET /api/feed`. A manager can then follow your prompts in the team-work sessions:
 
 ```sh
 curl -s localhost:4747/api/agents | jq -r '.agents[] | select(.scope == "team-work") | "\(.name // .title)  \(.scopeReason)"'

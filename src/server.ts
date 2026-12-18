@@ -26,7 +26,7 @@ import { serially } from "./serial.ts";
 import { readShortcuts } from "./shortcuts.ts";
 import { renderChips, renderList, renderTodos } from "./render.ts";
 import { URGENT, createStore, type HookEvent, type Store } from "./store.ts";
-import { readLastTurns, readPrompts, readTranscript, searchTranscript, short, transcriptPath } from "./transcript.ts";
+import { readFirstPrompt, readLastTurns, readPrompts, readTranscript, searchTranscript, short, transcriptPath } from "./transcript.ts";
 import { createTodos, nextTodo, parseTodo, type TodoChange } from "./todos.ts";
 import { readUsage } from "./usage.ts";
 import type { ListedTodo, PageState, Settings, Shortcuts, State, ViewAgent } from "./types.ts";
@@ -64,9 +64,8 @@ const todos = createTodos(TODOS_PATH);
 // Everything that happens, in one append-only log (see events.ts), and what turns the office into events.
 const events = await createEvents(EVENTS_DIR);
 const observer = createObserver(events);
-// Which sessions are team work, read from their folder or your first prompt there.
-const firstPrompt = async (id: string, cwd: string) => (await readPrompts(transcriptPath(cwd, id)))?.find((p) => p.source === "human")?.text;
-const scopes = createScopes(events, () => settings.teamDirs, firstPrompt);
+// Which sessions are team work, read from their folder, their name, or your first prompt there.
+const scopes = createScopes(events, () => settings.teamDirs, (id, cwd) => readFirstPrompt(transcriptPath(cwd, id)));
 // A session's flag is the first open todo linked to it.
 const store = createStore(Date.now, todos.flagOf);
 // Requests to GET /api/wait and POST /api/spawn, and sessions that ended lately. Hook events settle them

@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { describeTool, firstLine, lastTurns, parseTail, promptsIn, searchTail } from "./transcript.ts";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describeTool, firstLine, lastTurns, parseTail, promptsIn, readFirstPrompt, searchTail } from "./transcript.ts";
 import { topicPattern } from "./api.ts";
 
 const line = (o: object) => JSON.stringify(o);
@@ -84,6 +87,16 @@ test("the last turns are each prompt and the report that answers it, with who as
     ["user", "peer", "Run the box tests"],
     ["assistant", undefined, "All 15 box paths pass."],
   ], "a turn the tail cut in two has no prompt");
+});
+
+test("a task that finishes mid-turn starts no exchange: the prompt stays with its reply", () => {
+  const tail = [
+    line({ type: "user", timestamp: "2026-12-18T10:00:00Z", origin: { kind: "human" }, message: { content: "Ship it" } }),
+    line({ type: "assistant", message: { id: "r1", content: [{ type: "text", text: "Shipping." }] } }),
+    line({ type: "attachment", attachment: { type: "queued_command", prompt: "<task-notification>done</task-notification>", origin: { kind: "task-notification" } } }),
+    line({ type: "assistant", message: { id: "r2", content: [{ type: "text", text: "Shipped." }] } }),
+  ].join("\n");
+  assert.deepEqual(lastTurns(tail, 1).map((t) => t.text), ["Ship it", "Shipped."]);
 });
 
 test("a reply split over records joins up, and a long one is cut with a marker", () => {
@@ -194,7 +207,7 @@ test("a background shell is listed by its description until its notification has
   assert.deepEqual(parseTail([tail, notify("b1", "completed")].join("\n")).shells, []);
 });
 
-test("the prompts in a transcript say who sent each one, mid-turn ones too, and only Claude Code's own origin mark makes one yours", () => {
+test("the prompts in a transcript say who sent each one, mid-turn ones too, and only Claude Code's own origin mark makes one yours", async () => {
   const ts = "2026-12-18T15:00:00.000Z";
   const text = [
     line({ type: "user", uuid: "u-old", timestamp: ts, message: { content: "No origin: an older Claude Code" } }),
@@ -215,6 +228,14 @@ test("the prompts in a transcript say who sent each one, mid-turn ones too, and 
     ["u-mid-peer", "peer", "Manager", "Status?"],
   ]);
   assert.equal(promptsIn(text)[0]?.at, Date.parse(ts));
+  const dir = await mkdtemp(join(tmpdir(), "crowd-prompts-"));
+  try {
+    await writeFile(join(dir, "t.jsonl"), text);
+    assert.equal(await readFirstPrompt(join(dir, "t.jsonl")), "Yes, merge it", "the first one that's yours");
+    assert.equal(await readFirstPrompt(join(dir, "missing.jsonl")), undefined);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
 });
 
 test("a prompt you send while the session works counts as your latest", () => {

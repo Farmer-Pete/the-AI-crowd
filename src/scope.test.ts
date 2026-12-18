@@ -57,7 +57,7 @@ test("each session is decided once: by its folder or name at once, or by your fi
     await look();
     assert.deepEqual([scopes.get("repo")?.scope, scopes.get("ticket")?.scope, scopes.get("review")?.scope, scopes.get("notes")?.scope, scopes.get("fresh")], ["team-work", "team-work", "team-work", "other", undefined]);
     assert.deepEqual(reads.toSorted(), ["fresh", "notes", "review"], "read once each, none by its folder or name, the latest prompt too far back for the look to see or not");
-    const logged = events.query({ types: new Set(["session.scope"]), limit: 10 }).map((e) => e.type === "session.scope" && [e.agent, e.scope]);
+    const logged = events.query({ types: new Set(["session.scope"]), limit: 10 }).events.map((e) => e.type === "session.scope" && [e.agent, e.scope]);
     assert.deepEqual(logged, [["repo", "team-work"], ["ticket", "team-work"], ["review", "team-work"], ["notes", "other"]]);
 
     // A session whose transcript had no prompt yet is read again only after you type there again.
