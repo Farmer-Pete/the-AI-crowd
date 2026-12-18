@@ -19,13 +19,14 @@ export function scopeOfCwd(cwd: string, teamDirs: string[]): Scope | undefined {
   return dir === undefined ? undefined : { scope: "team-work", reason: `its folder ${tilde(cwd)} is in ${tilde(dir)}` };
 }
 
-// What in a first prompt marks team work, in the order checked. #123 and PR#123 are PR numbers; the
-// look-behind skips an HTML entity such as &#39;.
+// What in a first prompt marks team work, in the order checked. #447 and PR#447 are PR numbers. #1 to
+// #9 are more often list items ("do #1 and #2"), and Claude Code writes a pasted image as [Image #1], so
+// a PR number has two digits or more. The first look-behind skips an HTML entity such as &#39;.
 const TEAM_MARKS = [
   /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/,
   /\bSEG-\d+\b/i,
   /(?<![\w#])#team-segmentation\b/i,
-  /(?<![&#])#\d+\b/,
+  /(?<![&#])(?<!\[Image )#\d{2,}\b/,
 ];
 
 export function scopeOfPrompt(text: string): Scope {

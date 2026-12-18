@@ -24,7 +24,8 @@ test("a first prompt that names a PR, a SEG key, or the team channel makes it te
   assert.equal(reason("Draft a post for #team-segmentation"), "your first prompt names #team-segmentation");
   assert.equal(reason("Look at #447 and PR#783"), "your first prompt names #447");
   assert.equal(scopeOfPrompt("PR#783, please").scope, "team-work");
-  for (const text of ["Download this video", "Fix the &#39; in the title", "## 2 steps", "Update my Obsidian daily note"]) {
+  assert.equal(reason("[Image #12] what is this? Compare it with #3931"), "your first prompt names #3931");
+  for (const text of ["Download this video", "Fix the &#39; in the title", "## 2 steps", "do #1 and #2", "[Image #10] what is this?", "Update my Obsidian daily note"]) {
     assert.deepEqual(scopeOfPrompt(text).scope, "other", text);
   }
 });
