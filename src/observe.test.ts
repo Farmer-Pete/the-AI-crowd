@@ -103,3 +103,32 @@ test("your prompt in a session is logged once, even across a restart", async () 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("after a restart the log picks up where it left off: no second start or dialog.open, and the real wait", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ai-crowd-observe-"));
+  try {
+    let now = 0;
+    const log1 = await createEvents(dir, () => now);
+    const first = createObserver(log1, () => now);
+    first.observe([desk("a", "working", 0), desk("b", "working", 0)], () => ({ queued: 0 }));
+    now = 1_000;
+    first.observe([desk("a", "question", 1_000, "JSON or table?"), desk("b", "working", 0)], () => ({ queued: 0 }));
+    await log1.written();
+    // The server stops for a minute. b ends meanwhile, and a has a message waiting when the server is back.
+    now = 61_000;
+    const log2 = await createEvents(dir, () => now);
+    const second = createObserver(log2, () => now);
+    second.observe([desk("a", "question", 1_000, "JSON or table?")], () => ({ queued: 1 }));
+    now = 91_000;
+    second.observe([desk("a", "working", 91_000)], () => ({ queued: 1 }));
+    await log2.written();
+    const after = log2.query({ limit: 100 }).filter((e) => e.at >= 61_000).map(({ seq: _s, at: _a, ...e }: CrowdEvent) => e);
+    assert.deepEqual(after, [
+      { type: "session", op: "end", agent: "b", title: "B", cwd: "~/b" },
+      { type: "state", agent: "a", from: "question", to: "working", msInFrom: 90_000, detail: "" },
+      { type: "dialog.close", agent: "a", kind: "question", ms: 90_000, to: "working", answeredBy: "unknown" },
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

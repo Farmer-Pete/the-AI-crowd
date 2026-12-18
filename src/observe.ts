@@ -12,7 +12,9 @@ import type { State, ViewAgent } from "./types.ts";
 // messages wait in its queue, and whether its terminal is cmux's active one.
 export type Seen = { promptUuid?: string; promptText?: string; queued?: number; active?: boolean };
 
-type Last = { state: State; since: number; queued: number; title: string; cwd: string };
+// A session as the last look saw it. state and queued are null when unknown, as after a restart until
+// the first look, so that look logs no change it can't vouch for.
+type Last = { state: State | null; since: number; queued: number | null; title: string; cwd: string };
 type Dialog = { kind: "question" | "permission"; at: number; clicked: boolean };
 const isDialog = (s: State): s is Dialog["kind"] => s === "question" || s === "permission";
 
@@ -21,7 +23,18 @@ export function createObserver(events: Events, clock: () => number = Date.now) {
   const dialogs = new Map<string, Dialog>();
   const active = new Map<string, boolean>();
   // The prompts already logged, so a restart doesn't log your latest prompt in each session again.
-  const prompts = new Set(events.query({ types: new Set(["human-turn"]), limit: Infinity }).flatMap((e) => ("uuid" in e && e.uuid ? [e.uuid] : [])));
+  const prompts = new Set<string>();
+  // The log picks up where it left off: the sessions it saw start and not end, their latest states, and
+  // their open dialogs. A restart then logs no second start or dialog.open, a dialog's wait counts from
+  // when it really opened, and a session that ended while the server was down gets its end.
+  for (const e of events.query({ limit: Infinity })) {
+    if (e.type === "human-turn" && e.uuid) prompts.add(e.uuid);
+    else if (e.type === "session" && e.op === "start") last.set(e.agent, { state: null, since: e.at, queued: null, title: e.title, cwd: e.cwd });
+    else if (e.type === "session") { last.delete(e.agent); dialogs.delete(e.agent); }
+    else if (e.type === "state") { const l = last.get(e.agent); if (l) Object.assign(l, { state: e.to, since: e.at }); }
+    else if (e.type === "dialog.open") dialogs.set(e.agent, { kind: e.kind, at: e.at, clicked: false });
+    else if (e.type === "dialog.close") dialogs.delete(e.agent);
+  }
 
   function closeDialog(id: string, to: State) {
     const d = dialogs.get(id);
@@ -40,12 +53,13 @@ export function createObserver(events: Events, clock: () => number = Date.now) {
       const s = seen(a.id) ?? {};
       const before = last.get(a.id);
       if (!before) events.record({ type: "session", op: "start", agent: a.id, title: a.title, cwd: a.cwd });
-      else if (before.state !== a.state) {
+      else if (before.state && before.state !== a.state) {
         events.record({ type: "state", agent: a.id, from: before.state, to: a.state, msInFrom: now - before.since, detail: a.detail });
       }
       if (before?.state !== a.state) {
-        if (dialogs.has(a.id)) closeDialog(a.id, a.state);
-        if (isDialog(a.state)) {
+        // A dialog still open from before a restart stays open while the session still asks.
+        if (dialogs.has(a.id) && dialogs.get(a.id)?.kind !== a.state) closeDialog(a.id, a.state);
+        if (isDialog(a.state) && !dialogs.has(a.id)) {
           dialogs.set(a.id, { kind: a.state, at: now, clicked: false });
           events.record({ type: "dialog.open", agent: a.id, kind: a.state, ask: a.detail });
         }
@@ -53,12 +67,13 @@ export function createObserver(events: Events, clock: () => number = Date.now) {
       // Checked after the dialog may have closed: the last look before the answer is what counts.
       active.set(a.id, s.active ?? false);
       const queued = s.queued ?? 0;
-      if (before && queued > before.queued) events.record({ type: "queue", agent: a.id, depth: queued, state: a.state, blocked: URGENT.has(a.state) });
+      if (before && before.queued !== null && queued > before.queued) events.record({ type: "queue", agent: a.id, depth: queued, state: a.state, blocked: URGENT.has(a.state) });
       if (s.promptUuid && !prompts.has(s.promptUuid)) {
         prompts.add(s.promptUuid);
         events.record({ type: "human-turn", agent: a.id, uuid: s.promptUuid, text: s.promptText ?? "" });
       }
-      last.set(a.id, { state: a.state, since: a.since, queued, title: a.title, cwd: a.cwd });
+      // A state that didn't change keeps its since: the one the log knows from before a restart.
+      last.set(a.id, { state: a.state, since: before?.state === a.state ? before.since : a.since, queued, title: a.title, cwd: a.cwd });
     }
     for (const [id, gone] of last) {
       if (here.has(id)) continue;
