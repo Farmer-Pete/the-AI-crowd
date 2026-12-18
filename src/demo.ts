@@ -3,7 +3,7 @@
 // starts work again, errors happen mid-turn, and asleep agents stay asleep (in real life only
 // a seen agent falls asleep).
 
-import type { Agent, ListedTodo, State } from "./types.ts";
+import type { Agent, ListedTodo, State, WaitingOn } from "./types.ts";
 
 type Segment = { state: State; secs: number; detail: string; padMin?: number; helpers?: string[]; shells?: string[] };
 // cast picks the character: the session id seeds the look. The seeds give the demo a cast spread
@@ -33,7 +33,7 @@ const SCRIPTS: Script[] = [
   },
   {
     project: "payments", title: "Refund edge cases", cwd: "~/Code/payments", offset: 11, cast: 13,
-    flag: { rank: 1, reason: "Approve the refund rounding before the release" },
+    flag: { rank: 1, reason: "Approve: the refund rounding before the release" },
     segments: [
       { state: "review", secs: 60, detail: "Partial refunds now round down to the cent. Added 6 tests.", padMin: 3 },
     ],
@@ -84,7 +84,7 @@ const SCRIPTS: Script[] = [
   },
   {
     project: "mobile-app", title: "Dark mode toggle", cwd: "~/Code/mobile-app", offset: 5, cast: 144,
-    flag: { rank: 2, reason: "Only you know which theme design agreed on" },
+    flag: { rank: 2, reason: "Answer: which theme did design agree on?" },
     segments: [
       { state: "question", secs: 32, detail: "Should dark mode follow the system setting by default?" },
       { state: "working", secs: 12, detail: "Editing src/theme/ThemeProvider.tsx" },
@@ -172,17 +172,18 @@ export function demoAgents(now: number, only?: Set<string>): Agent[] {
   });
 }
 
-// The demo's to-do list: one todo per flagged desk, at its rank, then one not tied to a session,
-// and one done a minute ago, so it's always still showing. Built from the desks on show, so ?only=
-// keeps the list in step with the office.
-const todo = (id: string, text: string, agentId: string | null, order: number | null, doneAt: number | null = null): ListedTodo =>
-  ({ id, text, agentId, done: doneAt !== null, createdAt: BOOT, updatedAt: BOOT, doneAt, order });
+// The demo's to-do list: one todo per flagged desk, at its rank, then one not tied to a session, one
+// waiting on another team, and one done a minute ago, so it's always still showing. Built from the desks
+// on show, so ?only= keeps the list in step with the office.
+const todo = (id: string, text: string, agentId: string | null, order: number | null, doneAt: number | null = null, waitingOn: WaitingOn | null = null): ListedTodo =>
+  ({ id, text, agentId, kind: waitingOn ? "external" : "ask", detail: null, waitingOn, done: doneAt !== null, createdAt: BOOT, updatedAt: BOOT, doneAt, order });
 
 export function demoTodos(agents: Agent[], now: number): ListedTodo[] {
   const linked = agents.flatMap((a) => (a.flag ? [todo(a.flag.todo, a.flag.reason, a.id, a.flag.rank)] : [])).toSorted((x, y) => (x.order ?? 0) - (y.order ?? 0));
   return [
     ...linked,
-    todo("todo-cert", "Renew the staging TLS certificate before Friday", null, (linked.at(-1)?.order ?? 0) + 1),
-    todo("todo-refunds", "Tell the payments team the refund fix ships today", null, null, now - 60_000),
+    todo("todo-cert", "Renew: the staging TLS certificate before Friday", null, (linked.at(-1)?.order ?? 0) + 1),
+    todo("todo-legal", "Hear back: legal on the license wording", null, (linked.at(-1)?.order ?? 0) + 2, null, { who: "Legal", since: now - 3 * 3600_000 }),
+    todo("todo-refunds", "Tell: the payments team the refund fix ships today", null, null, now - 60_000),
   ];
 }

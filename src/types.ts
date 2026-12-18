@@ -35,9 +35,17 @@ export type Agent = {
 // the list (1 first), and reason its text.
 export type Flag = { todo: string; rank: number; reason: string };
 
-// One thing on your to-do list, kept by a manager session. agentId links it to a session, which makes it
-// that session's flag. The list's order is the array's order. createdAt, updatedAt, and doneAt are epoch ms.
-export type Todo = { id: string; text: string; agentId: string | null; done: boolean; createdAt: number; updatedAt: number; doneAt: number | null };
+// One thing on your to-do list, kept by a manager session. text is the action, "Verb: object". agentId
+// links it to a session, which makes it that session's flag; null means no session can take it, such as a
+// Jira field. kind: ask (a manager's ask), dialog (a session asked you something, see dialogtodos.ts), or
+// external (you wait on someone, named in waitingOn). detail is markdown with more about it. The list's
+// order is the array's order. createdAt, updatedAt, doneAt, and waitingOn.since are epoch ms.
+export type TodoKind = "ask" | "dialog" | "external";
+export type WaitingOn = { who: string; since: number };
+export type Todo = {
+  id: string; text: string; agentId: string | null; kind: TodoKind; detail: string | null; waitingOn: WaitingOn | null;
+  done: boolean; createdAt: number; updatedAt: number; doneAt: number | null;
+};
 // A todo as the API and the page get it: order is its place among the open todos, 1 first, and null once done.
 export type ListedTodo = Todo & { order: number | null };
 
@@ -52,7 +60,8 @@ export type Team = Record<Activity, number>;
 // label names the state ("Needs permission"); detailLabel tags the detail line ("Asks").
 export type ViewAgent = Agent & { tier: Tier; activity: Activity; label: string; detailLabel: string; team?: Team };
 
-export type Settings = {
+// What the page reads and changes: the toggles in its settings panel.
+export type PageSettings = {
   urgentSound: boolean;
   tabCount: boolean;
   reviewSound: boolean;
@@ -60,6 +69,21 @@ export type Settings = {
   muted: boolean;
   popBubbles: boolean;
   hooksDismissed: boolean;
+};
+
+// Everything in config.json: the page's toggles, and the rest, edited by hand (see config.ts).
+export type Settings = PageSettings & {
+  // pushTo: the session the server tells about new dialog todos and your turns in watched sessions, by
+  // name or id. Empty: tell no one.
+  pushTo: string;
+  // How long a session asks before its ask becomes a todo. Asks you answer in time never reach the list.
+  dialogGraceS: number;
+  // GET /api/feed folds your prompts in one session into one item while each comes within this many
+  // minutes of the one before.
+  feedCollapseMin: number;
+  // How long a todo click or a manager's wait on a session keeps it watched: your first prompt there in
+  // that time is pushed to pushTo.
+  triggerHorizonH: number;
 };
 
 // The user's cmux keys for the right sidebar, shown in the Dock hint. null when unbound.

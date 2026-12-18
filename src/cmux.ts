@@ -89,6 +89,33 @@ export async function releaseDockFocus() {
   } catch { /* cmux unreachable; the jump still runs */ }
 }
 
+// Sends text to the agent in a surface through its hooks (cmux agent message), never as keystrokes, so it
+// never reads as something you typed. Resolves to null once cmux has it, or to what went wrong.
+export async function agentMessage(surface: string, from: string, text: string): Promise<string | null> {
+  if (!ID.test(surface)) return "unexpected cmux id";
+  try {
+    await cmux(["agent", "message", surface, "--from", from, "--", text]);
+    return null;
+  } catch (e) {
+    const err = e as { stderr?: string; message?: string };
+    return (err.stderr?.trim() || err.message || "cmux failed").slice(0, 300);
+  }
+}
+
+// Messages cmux holds for the agent in a surface, not delivered yet: how many, and when the oldest was
+// sent, in epoch ms. A session's transcript can't see these. null when cmux can't say.
+export async function heldMessages(surface: string): Promise<{ queued: number; oldestAt: number | null } | null> {
+  if (!ID.test(surface)) return null;
+  try {
+    const out = JSON.parse(await cmux(["agent", "inbox", "--surface", surface, "--state", "queued", "--json"]));
+    const mine = (Array.isArray(out.messages) ? out.messages : []).filter((m: { recipient_surface_id?: string }) => m.recipient_surface_id?.toLowerCase() === surface.toLowerCase());
+    const times = mine.map((m: { created_at?: number }) => (m.created_at ?? 0) * 1000).filter((t: number) => t > 0);
+    return { queued: mine.length, oldestAt: times.length ? Math.min(...times) : null };
+  } catch {
+    return null;
+  }
+}
+
 // Raises the window, shows the workspace, then focuses the session's tab.
 export async function focus(t: Target) {
   if (![t.window, t.workspace, t.surface].every((id) => ID.test(id))) throw new Error("unexpected cmux id");

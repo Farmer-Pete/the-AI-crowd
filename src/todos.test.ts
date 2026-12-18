@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTodos, parseTodo } from "./todos.ts";
+import type { Todo } from "./types.ts";
 
 async function setup() {
   const dir = await mkdtemp(join(tmpdir(), "ai-crowd-todos-"));
@@ -77,23 +78,60 @@ test("the list is saved after every change and read back on the next start", asy
   await cleanup(todos);
 });
 
-// The error parseTodo gives, or "" when it accepts the body.
-function error(body: unknown, isNew = true): string {
-  const r = parseTodo(body, isNew);
+// The error parseTodo gives, or "" when it accepts the body. old: the todo a change is for; none for a new one.
+function error(body: unknown, old?: Todo): string {
+  const r = parseTodo(body, old);
   return "error" in r ? r.error : "";
 }
+const OLD: Todo = { id: "t", text: "approve the deploy", agentId: null, kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 0, updatedAt: 0, doneAt: null };
 
 test("a change is checked before it reaches the list", () => {
-  assert.deepEqual(parseTodo({ text: "  Approve it  ", agentId: "s1", order: 2, done: false }, true), { text: "Approve it", agentId: "s1", order: 2, done: false });
-  assert.deepEqual(parseTodo({ agentId: null }, false), { agentId: null }, "null unlinks");
-  assert.match(error({}), /needs text/);
-  assert.match(error({}, false), /at least one/);
-  assert.match(error({ text: "x".repeat(161) }), /one line/);
-  assert.match(error({ text: "a\nb" }), /one line/);
-  assert.match(error({ text: "x", order: -1 }), /order is a whole number/);
-  assert.match(error({ text: "x", order: 1.5 }), /order is a whole number/);
-  assert.match(error({ text: "x", agentId: 5 }), /agentId/);
-  assert.match(error({ text: "x", done: "yes" }), /done is true or false/);
-  assert.match(error({ text: "x", rank: 1 }), /Unknown field "rank"/);
+  assert.deepEqual(parseTodo({ text: "  Approve: it  ", agentId: "s1", order: 2, done: false }), { text: "Approve: it", agentId: "s1", order: 2, done: false });
+  assert.deepEqual(parseTodo({ agentId: null }, OLD), { agentId: null }, "null unlinks");
+  assert.match(error({}, OLD), /at least one/);
+  assert.match(error({ text: `Do: ${"x".repeat(160)}`, agentId: null }), /One line/);
+  assert.match(error({ text: "Do: a\nb", agentId: null }), /One line/);
+  const ok = { text: "Do: x", agentId: null };
+  assert.match(error({ ...ok, order: -1 }), /order is a whole number/);
+  assert.match(error({ ...ok, order: 1.5 }), /order is a whole number/);
+  assert.match(error({ ...ok, agentId: 5 }), /needs agentId/);
+  assert.match(error({ ...ok, done: "yes" }), /done is true or false/);
+  assert.match(error({ ...ok, rank: 1 }), /Unknown field "rank"/);
+  assert.match(error({ ...ok, kind: "chore" }), /kind is ask/);
+  assert.match(error({ ...ok, detail: "x".repeat(16 * 1024 + 1) }), /up to 16 KB/);
   assert.match(error([]), /JSON object/);
+});
+
+test("a new todo must name its session or say it has none, and its text is the action", () => {
+  assert.match(error({ text: "Set: SEG-657 story points" }), /needs agentId.*"agentId": null/s, "the error names the fix");
+  assert.equal(error({ text: "Set: SEG-657 story points", agentId: null }), "", "null is a choice you state");
+  for (const text of ["Answer: JSON or table?", "Allow or deny: Bash gh pr merge 737", "Hear back: legal on the wording", "Review: PR #737"]) {
+    assert.equal(error({ text, agentId: "s1" }), "", text);
+  }
+  for (const text of ["Approve the deploy", "approve: the deploy", "Look at this now please: it", "Answer:", "Answer:  "]) {
+    assert.match(error({ text, agentId: "s1" }), /"Verb: object"/, text);
+  }
+  assert.equal(error({ order: 2 }, OLD), "", "an older todo keeps its text until a change to it");
+  assert.match(error({ text: "approve it" }, OLD), /"Verb: object"/, "a new text must be an action");
+});
+
+test("an external todo names who you wait on", () => {
+  const base = { text: "Hear back: legal", agentId: null, kind: "external" };
+  assert.match(error(base), /needs waitingOn/);
+  assert.match(error({ ...base, waitingOn: { who: " " } }), /needs waitingOn/);
+  assert.match(error({ ...base, waitingOn: { who: "Legal", since: "today" } }), /needs waitingOn/);
+  assert.deepEqual(parseTodo({ ...base, waitingOn: { who: " Legal ", since: 5 } }), { ...base, waitingOn: { who: "Legal", since: 5 } });
+  assert.match(error({ kind: "external" }, OLD), /needs waitingOn/, "turning a todo external needs a who");
+  assert.match(error({ waitingOn: null }, { ...OLD, kind: "external", waitingOn: { who: "Legal", since: 0 } }), /needs waitingOn/, "an external todo can't drop its who");
+});
+
+test("waitingOn.since defaults to the time of the change, and a todo saved before kinds reads as an ask", async () => {
+  const { path, open, cleanup } = await setup();
+  const todos = open();
+  const t = todos.add({ text: "Hear back: legal", agentId: null, kind: "external", waitingOn: { who: "Legal" } });
+  assert.deepEqual([t?.kind, t?.waitingOn], ["external", { who: "Legal", since: 1000 }]);
+  await todos.saved();
+  await writeFile(path, JSON.stringify([{ id: "old", text: "approve the deploy", agentId: "s1", done: false, createdAt: 1, updatedAt: 1, doneAt: null }]));
+  assert.deepEqual(open().get("old"), { id: "old", text: "approve the deploy", agentId: "s1", kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 1, updatedAt: 1, doneAt: null, order: 1 });
+  await cleanup(todos);
 });

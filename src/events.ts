@@ -13,7 +13,8 @@ import type { State } from "./types.ts";
 export type Caller = { pid: number | null; agent: string | null; name: string | null };
 // page: a click on the page. api: a program, named in caller when the server could trace it.
 // auto:spawn: a spawn stopped at the folder-trust prompt. auto:spawn-registered: that session then registered.
-export type By = "page" | "api" | "auto:spawn" | "auto:spawn-registered";
+// auto:dialog: a session asked you something for longer than the grace period. auto:state-left: it stopped asking.
+export type By = "page" | "api" | "auto:spawn" | "auto:spawn-registered" | "auto:dialog" | "auto:state-left";
 
 export type EventBody =
   // The server started or stopped. Between a stop and the next start, nothing was recorded.
@@ -43,12 +44,15 @@ export type EventBody =
   // "visible" means the page was on screen, not that anyone read it.
   | { type: "view"; op: "connect" | "disconnect" | "visible" | "hidden" | "todos-open" | "todos-close"; client: string }
   // A click or key on the page that jumps to a session: from a desk, a list row, a todo, the keyboard, or the extinguisher.
-  | { type: "click"; via: "desk" | "row" | "todo" | "key" | "fire"; agent: string | null; client: string };
+  | { type: "click"; via: "desk" | "row" | "todo" | "key" | "fire"; agent: string | null; client: string }
+  // The server told the pushTo session something through cmux: a new dialog todo, or your prompt in a
+  // session it watches. agent is the session it's about. ok false: it couldn't, and error says why.
+  | { type: "push"; reason: "dialog" | "turn"; agent: string; todo: string | null; to: string; ok: boolean; error: string | null };
 
 export type EventType = EventBody["type"];
 export type CrowdEvent = EventBody & { seq: number; at: number };
 export const EVENT_TYPES: readonly EventType[] = [
-  "server", "session", "state", "dialog.open", "dialog.close", "human-turn", "queue", "wait.start", "wait.end", "todo", "spawn", "view", "click",
+  "server", "session", "state", "dialog.open", "dialog.close", "human-turn", "queue", "wait.start", "wait.end", "todo", "spawn", "view", "click", "push",
 ];
 
 // How many days the server keeps in memory: it reads that many files back at start, and forgets older

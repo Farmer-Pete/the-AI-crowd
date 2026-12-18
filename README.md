@@ -62,6 +62,12 @@ Wherever a call takes a session id, it also takes the session's `name` (any case
 
 A field is `null` when unknown. A session that ended in the last 30 minutes stays at the end of the list with `state` `gone` and `endedAt`, as it last looked, so you can tell a closed session from one that never existed.
 
+**`GET /api/agents/<id>/inbox`** says whether a session can read a message now, and how many wait for it: `state`, `since`, `blocked` (it's waiting on you, so nothing it's sent gets read until you answer), and `queued`, the total of two queues. `transcript` is the queue Claude Code keeps, for prompts typed or sent while it works. `cmux` is the queue cmux keeps for `cmux agent message`, which the transcript can't see. Each has `queued` and `oldestAt` (epoch milliseconds), or is `null` when unknown.
+
+```sh
+curl -s localhost:4747/api/agents/Backports/inbox | jq '{blocked, queued, state}'
+```
+
 ```sh
 curl -s localhost:4747/api/agents | jq '.agents[] | {name, state, detail, contextPercent, costTodayUsd}'
 curl -s 'localhost:4747/api/agents?state=urgent'            # everyone who needs you
@@ -118,23 +124,56 @@ curl -s -X POST localhost:4747/api/spawn -H 'content-type: application/json' \
 
 A manager session keeps a to-do list for you: what you, in person, must do, in order. The page shows it above the office: open todos numbered in order, then any done in the last 5 minutes, ticked. After that a done todo leaves the page on its own, but its record stays: `GET /api/todos` still lists it, and `"done": false` reopens it. Click its header to close it down to one line, which still shows how many are open. Your browser remembers that, and a new todo changes the count without opening the list. A todo can link to a session, which puts that session on your to-do list (its `flag`, above), and a click on the todo jumps to it. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
 
-A todo has `id`, `text` (one line, at most 160 characters), `agentId` (a session id, or `null`), `done`, `order` (its place among the open todos, 1 first, or `null` once done), and `createdAt`, `updatedAt`, and `doneAt` in epoch milliseconds.
+A todo has:
+
+| Field | Meaning |
+|---|---|
+| `text` | The action, `Verb: object`: a verb of up to 3 words, a colon, then what to act on, on one line of at most 160 characters. `Answer: JSON or table?`, `Set: SEG-657 story points`, `Hear back: legal on the wording`. |
+| `agentId` | The session a click on it jumps to, or `null` when no session can take it, such as a Jira field. The page marks a `null` one "no session", and a linked one whose session has ended "its session ended". |
+| `kind` | `ask` (the default), `dialog` (made by the server, below), or `external`: you wait on someone outside. |
+| `waitingOn` | For `external`: `who` you wait on, and `since`, in epoch milliseconds, which defaults to when you set it. The page shows both. |
+| `detail` | Markdown with more about it, up to 16 KB, or `null`. The page shows it on hover. |
+| `done`, `order` | Whether it's done, and its place among the open todos, 1 first, or `null` once done. |
+| `id`, `createdAt`, `updatedAt`, `doneAt` | Its id, and times in epoch milliseconds. |
+
+A new todo must have `text` and `agentId`, and an `external` one `waitingOn.who`. Leaving `agentId` out is a `400`, because a todo that can't jump to its session leaves you to find it yourself: send `null` to say it has none. A todo made before these rules keeps what it has until a change to that field.
+
+When a session asks you something, a question or a permission prompt, for longer than `dialogGraceS` (20 seconds; it and the other numbers below are keys in `~/.config/the-ai-crowd/config.json`), the server adds a `dialog` todo linked to it, `Answer: <the question>` or `Allow or deny: <the command>`, with the whole ask as its `detail`. When the session stops asking, the todo ticks itself. An ask you answer in time never reaches the list, a session with an open todo already gets none, a todo you delete isn't made again for the same ask, and managers never get one.
 
 | Call | What it does |
 |---|---|
 | `GET /api/todos` | Lists the todos: open ones in order, then done ones, the latest first. |
-| `POST /api/todos` | Adds one from `text`, with `agentId` and `order` if you like. It goes last without an `order`, and first with `order` `0` or `1`. Answers `201`. |
-| `POST /api/todos/<id>` | Changes any of `text`, `agentId` (`null` unlinks), `order`, and `done`. `done: false` reopens one about where it was. A done todo takes no `order`. |
+| `POST /api/todos` | Adds one from `text` and `agentId`, with `order`, `kind`, `waitingOn`, and `detail` if you like. It goes last without an `order`, and first with `order` `0` or `1`. Answers `201`. |
+| `POST /api/todos/<id>` | Changes any of its fields: `agentId` `null` unlinks, `done: false` reopens one about where it was. A done todo takes no `order`. |
 | `DELETE /api/todos/<id>` | Removes one. |
 
 Each change answers with the `todo` once it's saved. An unknown field, such as `rank`, is a `400`, and so is an `agentId` that `GET /api/agents` doesn't list.
 
 ```sh
 curl -s -X POST localhost:4747/api/todos -H 'content-type: application/json' \
-  -d '{"text": "Approve the prod deploy in the AWS console", "agentId": "<session id>", "order": 1}' | jq .todo
+  -d '{"text": "Approve: the prod deploy in the AWS console", "agentId": "<session id>", "order": 1}' | jq .todo
+curl -s -X POST localhost:4747/api/todos -H 'content-type: application/json' \
+  -d '{"text": "Set: SEG-657 story points", "agentId": null}'
+curl -s -X POST localhost:4747/api/todos -H 'content-type: application/json' \
+  -d '{"text": "Hear back: legal on the license wording", "agentId": null, "kind": "external", "waitingOn": {"who": "Legal"}}'
 curl -s -X POST localhost:4747/api/todos/<todo id> -H 'content-type: application/json' -d '{"order": 2}'
 curl -s -X POST localhost:4747/api/todos/<todo id> -H 'content-type: application/json' -d '{"done": true}'
 curl -s -X DELETE localhost:4747/api/todos/<todo id>
+```
+
+### Told without asking: push and the feed
+
+Set `pushTo` in `config.json` to a session's name, such as `"Manager"`, and the server tells that session two things through `cmux agent message`. cmux delivers it through the session's hooks, so it never reads as a prompt you typed:
+
+- A new `dialog` todo: who asks, for how long, and the todo.
+- Your first prompt in a watched session. A session is watched while an open todo links to it, and for `triggerHorizonH` (2) hours after you click a todo for it or the `pushTo` session waits on it. One push per such cause: your later prompts there go to the feed only.
+
+Each push is a `push` event, with `ok` and, when it failed, `error`. With `pushTo` empty, the default, the server pushes nothing.
+
+**`GET /api/feed`** is what happened since you last asked, one line each in `summary`: todos, dialogs, spawns, sessions starting and ending, messages stuck behind a dialog, pushes, and human prompts. Your prompts in one session fold into one item while each comes within `feedCollapseMin` (10) minutes of the one before, with `count`, the `first` and `last` in full, and every `uuid`. A manager's own prompts stay out. Pass the answer's `next` as `after` the next time. `more: true` means it stopped at 5000 events, so call again at once for the rest. `since`, in epoch milliseconds, starts from a time instead.
+
+```sh
+curl -s "localhost:4747/api/feed?after=$next" | jq -r '.next, (.items[] | .summary)'
 ```
 
 ### The events log
@@ -151,10 +190,11 @@ The server writes down what happens in the office, so you can later ask how long
 | `human-turn` | You typed a prompt into a session (`origin.kind` `human` in its transcript). Read every 2 seconds, so two prompts that close together log only the second. | `agent`, `uuid`, `text` (the first 200 characters) |
 | `queue` | A message joined a session's queue. `blocked` says the session was waiting on you, so the message sits until you answer. | `agent`, `depth`, `state`, `blocked` |
 | `wait.start`, `wait.end` | A `GET /api/wait` opened or ended. `reason` is `matched`, `timeout`, `gone`, `hung-up` (the caller left), or `dropped` (the server stopped). | `wait`, `agent`, `until`, `deadline`, `caller`; `reason`, `waitedMs` |
-| `todo` | A todo was created, edited, ticked, reopened, or deleted. `by` says what did it: `api`, `page`, or an automatic cause such as `auto:spawn-registered`. | `op`, `todo`, `agent`, `text`, `changed` (the fields sent), `by`, `caller` |
+| `todo` | A todo was created, edited, ticked, reopened, or deleted. `by` says what did it: `api`, `page`, or an automatic cause: `auto:spawn` and `auto:spawn-registered` (folder trust), `auto:dialog` and `auto:state-left` (dialog todos). | `op`, `todo`, `agent`, `text`, `changed` (the fields sent), `by`, `caller` |
 | `spawn` | A `POST /api/spawn` started, stopped at the folder-trust prompt, registered, or timed out. | `op`, `session`, `name`, `cwd`, `workspace`, `caller` |
 | `view` | A page connected or left, came into view or went out of it (such as the Dock shown or hidden), or opened or closed the to-do list. In view means on screen, not read. | `op`, `client` (one id per page load) |
 | `click` | A jump to a session from the page: `via` a `desk`, a list `row`, a `todo`, the keyboard (`key`), or the extinguisher (`fire`). | `via`, `agent`, `client` |
+| `push` | The server told the `pushTo` session about a new dialog todo (`reason` `dialog`) or a prompt in a watched session (`turn`). | `reason`, `agent`, `todo`, `to`, `ok`, `error` |
 
 `caller` names the session that sent an API request: the server follows the request's connection to the process that made it, then up its parent processes to a Claude Code session. It's `null` when that fails, and `agent` is `null` for a program outside any session.
 

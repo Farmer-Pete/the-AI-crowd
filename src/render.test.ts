@@ -44,7 +44,7 @@ test("a manager gets its own section on top, a gold row, and its team line", () 
 
 const flag = (rank: number) => ({ todo: `t${rank}`, rank, reason: "Shown in the to-do list only" });
 const todo = (over: Partial<ListedTodo> = {}): ListedTodo =>
-  ({ id: "t1", text: "Approve the prod deploy", agentId: null, done: false, createdAt: 0, updatedAt: 0, doneAt: null, order: 1, ...over });
+  ({ id: "t1", text: "Approve: the prod deploy", agentId: null, kind: "ask", detail: null, waitingOn: null, done: false, createdAt: 0, updatedAt: 0, doneAt: null, order: 1, ...over });
 
 test("sessions on the to-do list get a violet section and their #n, but not the todo's text again", () => {
   const html = renderList([agent({ id: "boss", manager: true }), agent({ id: "f1", flag: flag(1) }), agent({ id: "f2", tier: "urgent", flag: flag(2) }), agent({ id: "w", tier: "urgent" })], 0);
@@ -66,6 +66,8 @@ test("the to-do list shows open todos in order, the ones just done ticked, and l
   ], view, now);
   assert.ok(html.includes(`<li class="todo linked" data-id="s1"><span class="rank">#1</span><span class="text">Approve &lt;b&gt;prod&lt;/b&gt;</span><span class="for">→ Docs &lt;rewrite&gt;</span></li>`));
   assert.ok(html.includes(`<span class="for gone">its session ended</span>`), "no jump to a session that's gone");
+  assert.ok(html.includes(`<li class="todo"><span class="rank">#3</span><span class="text">Approve: the prod deploy</span><span class="for none">no session</span></li>`),
+    "a todo made with no session says so, unlike one whose session ended");
   assert.ok(html.includes(`<li class="todo done"><span class="rank">✓</span><span class="text">Just now</span></li>`));
   assert.ok(html.includes("Four minutes ago"));
   assert.ok(!html.includes("Five minutes ago") && !html.includes("No time"), "a done todo stops showing 5 minutes after its tick");
@@ -75,6 +77,15 @@ test("the to-do list shows open todos in order, the ones just done ticked, and l
   assert.equal(renderTodos([done("Long ago", 0)], view, now), `<section id="todos" class="todos" hidden></section>`, "nothing open or just done: no list");
   assert.ok(renderChips([agent()], [todo(), todo({ done: true, order: null })], DEFAULTS).includes(`<span class="chip todo"><b>1</b> to do</span>`));
   assert.ok(!renderChips([agent()], [], DEFAULTS).includes("to do"), "no chip with nothing to do");
+});
+
+test("a dialog todo is tagged, an external one names who you wait on and since when, and the detail shows on hover", () => {
+  const html = renderTodos([
+    todo({ kind: "dialog", text: "Answer: JSON or table?", detail: "Docs asks:\n\n<JSON> or table?" }),
+    todo({ id: "t2", order: 2, kind: "external", text: "Hear back: legal", waitingOn: { who: "Legal <team>", since: 0 } }),
+  ], [], 3 * 3600_000 + 5 * 60_000);
+  assert.ok(html.includes(`<span class="text" title="Docs asks:  &lt;JSON&gt; or table?">Answer: JSON or table?</span><span class="kind dialog">asks</span>`));
+  assert.ok(html.includes(`<span class="kind external">waiting on Legal &lt;team&gt; · 3h 5m</span>`));
 });
 
 test("ended agents leave the list but helpers show under their parent", () => {

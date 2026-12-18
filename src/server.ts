@@ -17,16 +17,18 @@ import { EVENT_TYPES, createEvents, type By, type Caller } from "./events.ts";
 import { createObserver } from "./observe.ts";
 import { folderTrusted } from "./trust.ts";
 import { demoAgents, demoTodos } from "./demo.ts";
-import { createWorkspace, focus, matchPane, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
+import { agentMessage, createWorkspace, focus, heldMessages, matchPane, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
+import { dialogTodo, dueDialogs } from "./dialogtodos.ts";
+import { FEED_TYPES, feedItems, took } from "./feed.ts";
 import { readRegistry } from "./registry.ts";
 import { serially } from "./serial.ts";
 import { readShortcuts } from "./shortcuts.ts";
 import { renderChips, renderList, renderTodos } from "./render.ts";
-import { createStore, type HookEvent, type Store } from "./store.ts";
+import { URGENT, createStore, type HookEvent, type Store } from "./store.ts";
 import { readLastTurns, readTranscript, searchTranscript, short, transcriptPath } from "./transcript.ts";
 import { createTodos, parseTodo, type TodoChange } from "./todos.ts";
 import { readUsage } from "./usage.ts";
-import type { ListedTodo, PageState, Settings, Shortcuts, ViewAgent } from "./types.ts";
+import type { ListedTodo, PageState, Settings, Shortcuts, State, ViewAgent } from "./types.ts";
 
 const PORT = Number(process.env.AI_CROWD_PORT ?? 4747);
 const HOST = "127.0.0.1";
@@ -37,6 +39,8 @@ const WAIT_DEFAULT_S = 600, WAIT_MAX_S = 6 * 3600;
 // A spawn stopped at the folder-trust prompt is watched this long for the session to register.
 const TRUST_WATCH_S = 6 * 3600;
 const EVENTS_DEFAULT = 500, EVENTS_MAX = 5000;
+// GET /api/feed reads at most this many events per call; the answer says when there are more.
+const FEED_EVENTS_MAX = 5000;
 const SPAWN_DEFAULT_S = 60, SPAWN_MAX_S = 300;
 const TURNS_MAX = 20;
 
@@ -115,6 +119,7 @@ function settle() {
     const p = w?.plumbing;
     return { promptUuid: p?.prompt?.uuid, promptText: p?.prompt?.text, queued: p?.queue?.queued, active: w?.target?.active };
   });
+  react(view);
   const roster = view.map((a) => entryFor(LIVE, a));
   departures.observe(roster);
   waiters.settle(view);
@@ -347,7 +352,8 @@ async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer
 
   if (trusted === false) {
     events.record({ type: "spawn", op: "folder-trust", ...spawned });
-    const todo = makeTodo({ text: short(`Trust the folder ${cwd.replace(homedir(), "~")} in the new session "${name}"`, 160) }, "auto:spawn", caller);
+    // No session to link yet: the session registers only once you answer.
+    const todo = makeTodo({ text: short(`Trust: the folder ${cwd.replace(homedir(), "~")} for the new session "${name}"`, 160), agentId: null }, "auto:spawn", caller);
     const cancel = spawns.add({
       id, surface: place.surface,
       done: () => {
@@ -428,7 +434,7 @@ async function changeTodo(req: IncomingMessage, ref: string | undefined): Promis
   } else {
     let body: unknown;
     try { body = JSON.parse(await readBody(req)); } catch { return bad(400, `Send JSON, such as {"text": "...", "agentId": "...", "order": 1}.`); }
-    const change = parseTodo(body, !old);
+    const change = parseTodo(body, old);
     if ("error" in change) return bad(400, change.error);
     const problem = check(change, old);
     if (problem) return problem;
@@ -448,6 +454,113 @@ function check(c: TodoChange, old: ListedTodo | undefined): Reply | undefined {
   }
   if (c.order !== undefined && (c.done ?? old?.done)) return bad(400, `A done todo has no order. Send "done": false with it to reopen it.`);
   return undefined;
+}
+
+// ---- what the server does on its own -------------------------------------------
+
+// After each look at the office: tick the dialog todos of sessions that stopped asking, push your first
+// prompt in a watched session, and make todos of asks that outlast the grace period. It reads the events
+// the look logged, so a restart picks up where it left off: the first look after one logs what changed
+// while the server was down. A todo change it makes looks again, so it never runs inside itself.
+let reacted = events.last();
+let reacting = false;
+function react(view: ViewAgent[]) {
+  if (reacting) return;
+  reacting = true;
+  try {
+    const fresh = events.query({ after: reacted, limit: Infinity });
+    reacted = events.last();
+    for (const e of fresh) {
+      if (e.type === "dialog.close") {
+        for (const t of todos.list()) if (t.order !== null && t.kind === "dialog" && t.agentId === e.agent) changeTodoBy(t.id, { done: true }, "auto:state-left", null);
+      } else if (e.type === "human-turn") pushTurn(e.agent, e.at, e.text);
+    }
+    const madeSince = (agent: string, at: number) =>
+      events.query({ types: new Set(["todo"]), agent, since: at - 1, limit: Infinity }).some((x) => x.type === "todo" && x.op === "create" && x.by === "auto:dialog");
+    for (const { agent, dialog } of dueDialogs(Date.now(), settings.dialogGraceS * 1000, observer.openDialogs(), view, todos.list(), madeSince)) {
+      const t = makeTodo(dialogTodo(agent, dialog), "auto:dialog", null);
+      if (!t) continue;
+      push("dialog", agent.id, t.id,
+        `"${agent.title}" has been asking for ${took(Date.now() - dialog.at)}: ${short(dialog.ask.replace(/\s+/g, " "), 300)}\n` +
+        `Todo ${t.id.slice(0, 8)} is on the list as "${t.text}". It ticks itself when the session stops asking.`);
+    }
+  } finally {
+    reacting = false;
+  }
+}
+
+// The session pushes go to, when pushTo names one that's running.
+function pushTarget(): Listed | undefined {
+  if (!settings.pushTo) return undefined;
+  const f = findAgent(settings.pushTo);
+  return "found" in f ? f.found : undefined;
+}
+
+// Tells the pushTo session something through cmux, which delivers it through that session's hooks, so it
+// never reads as a prompt you typed. Each push is logged, with what went wrong when it fails.
+async function push(reason: "dialog" | "turn", agent: string, todo: string | null, text: string) {
+  const to = settings.pushTo;
+  if (!to) return;
+  const target = pushTarget();
+  const pane = target && store.where(target.id)?.target;
+  const error = !target ? `No running session matches pushTo "${to}".` : !pane ? `${to} isn't in a cmux pane the server can find.` : await agentMessage(pane.surface, "The AI Crowd", text);
+  events.record({ type: "push", reason, agent, todo, to, ok: !error, error });
+}
+
+// Your prompt in a session goes to the pushTo session when it's the first since that session became
+// watched: an open todo links to it, you clicked a todo for it, or the pushTo session waited on it, those
+// two in the last triggerHorizonH hours. Later prompts there go to the feed only, until the next of those.
+const pushingTurn = new Set<string>();
+function pushTurn(agent: string, at: number, text: string) {
+  const target = pushTarget();
+  const a = store.view().find((x) => x.id === agent);
+  if (!target || !a || a.manager || agent === target.id) return;
+  const linked = todos.list().filter((t) => t.order !== null && t.agentId === agent && t.createdAt < at).map((t) => t.createdAt);
+  const recent = events.query({ agent, since: at - settings.triggerHorizonH * 3600_000, limit: Infinity })
+    .filter((e) => e.at < at && ((e.type === "click" && e.via === "todo") || (e.type === "wait.start" && e.caller?.agent === target.id)))
+    .map((e) => e.at);
+  if (!linked.length && !recent.length) return;
+  const trigger = Math.max(...linked, ...recent);
+  const key = `${agent} ${trigger}`;
+  const pushed = events.query({ types: new Set(["push"]), agent, since: trigger, limit: Infinity }).some((e) => e.type === "push" && e.reason === "turn");
+  if (pushed || pushingTurn.has(key)) return;
+  pushingTurn.add(key);
+  push("turn", agent, null,
+    `You typed in "${a.title}", which is watched: "${short(text, 300)}"\n` +
+    `Further prompts there go to GET /api/feed only, until a new todo, a todo click, or a wait of yours on it.`)
+    .finally(() => pushingTurn.delete(key));
+}
+
+// GET /api/agents/<id>/inbox: whether a session can read a message now, and how many wait for it. The
+// transcript's queue holds messages typed or sent while it works; cmux holds its own agent messages.
+async function inbox(ref: string): Promise<Reply> {
+  const f = findAgent(ref);
+  if (!("found" in f)) return notFound(f);
+  const a = f.found;
+  const w = store.where(a.id);
+  const transcript = w?.plumbing?.queue ? { queued: w.plumbing.queue.queued, oldestAt: w.plumbing.queue.oldestAt } : null;
+  const cmux = w?.target ? await heldMessages(w.target.surface) : null;
+  return { status: 200, body: {
+    id: a.id, name: a.name, state: a.state, since: a.since, blocked: URGENT.has(a.state as State),
+    queued: (transcript?.queued ?? 0) + (cmux?.queued ?? 0), transcript, cmux,
+  } };
+}
+
+// GET /api/feed?after=<seq>: what happened since an earlier answer's next (or since= a time in epoch ms),
+// one line each, with your prompts folded (see feed.ts). Answers next, the cursor for the following call,
+// and more: true when it stopped short and an immediate call gets the rest.
+function feed(url: URL): Reply {
+  const num = (k: string) => (url.searchParams.get(k) === null ? undefined : Number(url.searchParams.get(k)));
+  const after = num("after"), since = num("since");
+  if ([after, since].some((n) => n !== undefined && !Number.isFinite(n))) return bad(400, "after is the next from an earlier answer, and since is a time in epoch milliseconds.");
+  const all = events.query({ types: new Set(FEED_TYPES), after, since, limit: Infinity });
+  const read = all.slice(0, FEED_EVENTS_MAX);
+  const names = new Map<string, string>();
+  for (const e of events.query({ types: new Set(["session"]), limit: Infinity })) if (e.type === "session") names.set(e.agent, e.title);
+  for (const a of everyone()) names.set(a.id, a.name ?? a.title);
+  const managers = new Set(store.view().filter((a) => a.manager).map((a) => a.id));
+  const items = feedItems(read, (id) => names.get(id) ?? null, settings.feedCollapseMin * 60_000, (id) => managers.has(id));
+  return { status: 200, body: { now: Date.now(), next: read.at(-1)?.seq ?? after ?? events.last(), more: all.length > read.length, items } };
 }
 
 // GET /api/events: the events log, oldest first. type= keeps those types (comma-separated), agent= one
@@ -553,12 +666,13 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    const last = path.match(/^\/api\/agents\/([^/]+)\/last$/);
-    if (req.method === "GET" && (path === "/api/agents" || path === "/api/wait" || path === "/api/events" || last)) {
+    const last = path.match(/^\/api\/agents\/([^/]+)\/(last|inbox)$/);
+    if (req.method === "GET" && (path === "/api/agents" || path === "/api/wait" || path === "/api/events" || path === "/api/feed" || last)) {
       if (!localHost(req)) { res.writeHead(403).end(); return; }
-      if (last?.[1]) return sendJson(res, await lastReply(decodeURIComponent(last[1]), url));
+      if (last?.[1]) return sendJson(res, last[2] === "inbox" ? await inbox(decodeURIComponent(last[1])) : await lastReply(decodeURIComponent(last[1]), url));
       if (path === "/api/agents") return sendJson(res, await listAgents(url));
       if (path === "/api/events") return sendJson(res, listEvents(url));
+      if (path === "/api/feed") return sendJson(res, feed(url));
       return wait(req, url, res, (r) => sendJson(res, r));
     }
 

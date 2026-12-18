@@ -22,14 +22,22 @@ export const DEFAULTS: Settings = {
   muted: false,
   popBubbles: true,
   hooksDismissed: false,
+  // The numbers below are first guesses; the events log will tell better ones. See types.ts for each.
+  pushTo: "",
+  dialogGraceS: 20,
+  feedCollapseMin: 10,
+  triggerHorizonH: 2,
 };
+const NUMBERS = new Set<keyof Settings>(["dialogGraceS", "feedCollapseMin", "triggerHorizonH"]);
 
 export function loadSettings(): Settings {
   try {
     const saved: Record<string, unknown> = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
     const out: Settings = { ...DEFAULTS };
     for (const key of Object.keys(DEFAULTS) as (keyof Settings)[]) {
-      if (typeof saved[key] === typeof DEFAULTS[key]) Object.assign(out, { [key]: saved[key] });
+      const v = saved[key];
+      if (typeof v !== typeof DEFAULTS[key] || (NUMBERS.has(key) && !(Number(v) >= 0))) continue;
+      Object.assign(out, { [key]: v });
     }
     if (out.sound !== "beep") out.sound = "office"; // "phone" was the office sounds' old name
     return out;

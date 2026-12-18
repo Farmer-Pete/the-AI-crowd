@@ -109,7 +109,12 @@
   .todo .rank { margin-right: 0; flex: none; }
   .todo .text { font-weight: 600; }
   .todo .for { color: var(--muted); font-size: 12px; }
-  .todo .for.gone { font-style: italic; }
+  /* Nowhere to jump, two ways: its session ended (amber, a surprise), or it never had one (grey, by design). */
+  .todo .for.gone { font-style: italic; color: var(--review); }
+  .todo .for.none { font: 11px/1 var(--mono); color: #6b6960; border: 1px dashed #4a4740; border-radius: 2px; padding: 1px 5px; }
+  .todo .kind { font: 600 11px/1 var(--mono); border-radius: 2px; padding: 2px 5px; flex: none; }
+  .todo .kind.dialog { color: #1a0f0d; background: var(--urgent); }
+  .todo .kind.external { color: #9fd3c7; border: 1px solid #3d6b61; }
   .todo.linked { cursor: pointer; } .todo.linked:hover { background: #c77dff1f; } .todo.linked .for { color: #e2bdff; }
   .todo.done { color: var(--muted); } .todo.done .text { font-weight: 400; text-decoration: line-through; }
   .todo.done .rank { background: #3a3340; color: var(--muted); }
@@ -136,7 +141,7 @@
     .infobar { display: none; }
     /* Each todo in two columns: its #n, then its text with the session under it. */
     .todos { padding: 8px 12px 10px; } .todos h2 small { display: none; }
-    .todo { display: grid; grid-template-columns: auto minmax(0, 1fr); padding: 3px 4px; } .todo .for { grid-column: 2; }
+    .todo { display: grid; grid-template-columns: auto minmax(0, 1fr); padding: 3px 4px; } .todo .for, .todo .kind { grid-column: 2; justify-self: start; }
     /* One line only: items that don't fit wrap onto a second row, which the fixed height hides. */
     .keys-hint { display: flex; flex-wrap: wrap; gap: 0 12px; height: 31px; overflow: hidden; padding: 0 12px; font-size: 11px; line-height: 31px; color: var(--muted); border-bottom: 1px solid var(--line); }
     .keys-hint span { white-space: nowrap; }

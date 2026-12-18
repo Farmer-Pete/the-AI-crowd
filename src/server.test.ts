@@ -49,13 +49,27 @@ require("fs").writeFileSync(home + "/.claude/sessions/" + process.pid + ".json",
   messagingSocketPath: "/tmp/cc-socks/" + process.pid + ".sock", kind: "interactive", entrypoint: "cli" }));
 setInterval(() => {}, 1e6);`;
 
-// The fake cmux: a workspace with the owner's terminal and a browser tab, and workspace create, which runs
-// the fake claude unless the name says never. It parses the command line the way a shell would quote it.
+// The fake cmux: a workspace with the owner's terminal and a browser tab, a manager's workspace, and
+// workspace create, which runs the fake claude unless the name says never. It parses the command line the
+// way a shell would quote it. agent message writes what it's given to cmux-messages.jsonl, and agent inbox
+// holds one message for SURF-DOCS, sent 30 s ago.
 const FAKE_CMUX = (node: string) => `#!${node}
 const args = process.argv.slice(2);
+if (args[0] === "agent" && args[1] === "message") {
+  require("fs").appendFileSync(process.env.HOME + "/cmux-messages.jsonl", JSON.stringify(args.slice(2)) + "\\n");
+  process.exit(0);
+}
+if (args[0] === "agent" && args[1] === "inbox") {
+  process.stdout.write(JSON.stringify({ messages: [{ recipient_surface_id: "SURF-DOCS", state: "queued", created_at: Date.now() / 1000 - 30 }] }));
+  process.exit(0);
+}
 const tree = { windows: [{ id: "WIN", workspaces: [{ id: "WS-1", ref: "workspace:1", title: "SEG-387 fixer", panes: [{ surfaces: [
   { id: "SURF-OWNER", ref: "surface:1", type: "terminal", tty: "ttys999", title: "claude" },
   { id: "SURF-WEB", ref: "surface:2", type: "browser", title: "PR #212", url: "https://github.com/dragos/api/pull/212" },
+] }] }, { id: "WS-2", ref: "workspace:2", title: "Manager", panes: [{ surfaces: [
+  { id: "SURF-MGR", ref: "surface:3", type: "terminal", tty: "ttys998", title: "claude" },
+] }] }, { id: "WS-3", ref: "workspace:3", title: "docs-1", panes: [{ surfaces: [
+  { id: "SURF-DOCS", ref: "surface:4", type: "terminal", tty: "ttys997", title: "claude" },
 ] }] }] }] };
 if (args.includes("tree")) { process.stdout.write(JSON.stringify(tree)); process.exit(0); }
 if (args.includes("create")) {
@@ -117,7 +131,10 @@ async function start(port?: number) {
 }
 
 after(async () => {
+  // The server logs its stop on the way out, so wait for it to exit before removing its folder.
+  const exited = server && server.exitCode === null ? new Promise((r) => server?.on("exit", r)) : undefined;
   server?.kill();
+  await exited;
   const pids = await readFile(join(home, "spawned.pids"), "utf8").catch(() => "");
   for (const pid of pids.split("\n").filter(Boolean)) process.kill(Number(pid));
   await rm(home, { recursive: true, force: true });
@@ -268,11 +285,11 @@ const todoCall = async (method: string, path = "", body?: object): Promise<{ sta
 const todoList = async () => (await getJson<{ todos: ListedTodo[] }>("/api/todos")).body.todos;
 
 test("a todo linked to a session flags it: ?state=flagged lists it, and ticking it off clears the flag", async () => {
-  const made = await todoCall("POST", "", { text: "Approve the docs deploy", agentId: "bystander" });
+  const made = await todoCall("POST", "", { text: "Approve: the docs deploy", agentId: "bystander" });
   assert.equal(made.status, 201, JSON.stringify(made.body));
   assert.deepEqual([made.body.todo?.order, made.body.todo?.done, made.body.todo?.agentId], [1, false, "bystander"]);
   const id = made.body.todo?.id ?? "";
-  assert.deepEqual((await roster("/api/agents?state=flagged")).map((a) => [a.id, a.flag]), [["bystander", { todo: id, rank: 1, reason: "Approve the docs deploy" }]]);
+  assert.deepEqual((await roster("/api/agents?state=flagged")).map((a) => [a.id, a.flag]), [["bystander", { todo: id, rank: 1, reason: "Approve: the docs deploy" }]]);
   await hook("UserPromptSubmit", "bystander");
   assert.equal((await findIn("bystander"))?.flag?.todo, id, "a state change keeps it");
   const ticked = await todoCall("POST", `/${id}`, { done: true });
@@ -282,25 +299,30 @@ test("a todo linked to a session flags it: ?state=flagged lists it, and ticking 
 });
 
 test("todos keep an order you can change, and come back in it", async () => {
-  const second = (await todoCall("POST", "", { text: "Renew the staging certificate" })).body.todo;
-  const first = (await todoCall("POST", "", { text: "Answer the payments team", order: 1 })).body.todo;
-  assert.deepEqual((await todoList()).map((t) => [t.text, t.order]), [["Answer the payments team", 1], ["Approve the docs deploy", 2], ["Renew the staging certificate", 3]]);
+  const second = (await todoCall("POST", "", { text: "Renew: the staging certificate", agentId: null })).body.todo;
+  const first = (await todoCall("POST", "", { text: "Answer: the payments team", agentId: null, order: 1 })).body.todo;
+  assert.deepEqual((await todoList()).map((t) => [t.text, t.order]), [["Answer: the payments team", 1], ["Approve: the docs deploy", 2], ["Renew: the staging certificate", 3]]);
   await todoCall("POST", `/${second?.id}`, { order: 1 });
-  assert.deepEqual((await todoList()).map((t) => t.text), ["Renew the staging certificate", "Answer the payments team", "Approve the docs deploy"]);
+  assert.deepEqual((await todoList()).map((t) => t.text), ["Renew: the staging certificate", "Answer: the payments team", "Approve: the docs deploy"]);
   assert.equal((await findIn("bystander"))?.flag?.rank, 3, "the flag's rank is its todo's place");
   const gone = await todoCall("DELETE", `/${first?.id}`);
-  assert.deepEqual([gone.status, gone.body.todo?.text], [200, "Answer the payments team"]);
+  assert.deepEqual([gone.status, gone.body.todo?.text], [200, "Answer: the payments team"]);
   assert.equal((await todoList()).length, 2);
 });
 
 test("a todo request is checked: the todo, the session, the body, and who sends it", async () => {
   assert.equal((await todoCall("POST", "/nope", { done: true })).status, 404);
   assert.equal((await todoCall("DELETE", "/nope")).status, 404);
-  assert.match((await todoCall("POST", "", { text: "x", agentId: "nobody" })).body.error ?? "", /agentId: No session matches "nobody"/);
-  assert.match((await todoCall("POST", "", { text: "a\nb" })).body.error ?? "", /one line/);
-  assert.match((await todoCall("POST", "", { agentId: "owner" })).body.error ?? "", /needs text/);
-  assert.match((await todoCall("POST", "", { text: "x", rank: 1 })).body.error ?? "", /Unknown field "rank"/);
-  const done = (await todoCall("POST", "", { text: "Done already", done: true })).body.todo;
+  assert.match((await todoCall("POST", "", { text: "Do: x", agentId: "nobody" })).body.error ?? "", /agentId: No session matches "nobody"/);
+  const unlinked = await todoCall("POST", "", { text: "Set: SEG-657 story points" });
+  assert.equal(unlinked.status, 400, "a todo with no agentId is the mistake that left the list unclickable");
+  assert.match(unlinked.body.error ?? "", /needs agentId.*"agentId": null/s, "and the error says how to fix it");
+  assert.match((await todoCall("POST", "", { text: "Do: a\nb", agentId: null })).body.error ?? "", /One line/);
+  assert.match((await todoCall("POST", "", { text: "Approve the deploy", agentId: "owner" })).body.error ?? "", /"Verb: object"/);
+  assert.match((await todoCall("POST", "", { agentId: "owner" })).body.error ?? "", /"Verb: object"/);
+  assert.match((await todoCall("POST", "", { text: "Hear back: legal", agentId: null, kind: "external" })).body.error ?? "", /needs waitingOn/);
+  assert.match((await todoCall("POST", "", { text: "Do: x", agentId: null, rank: 1 })).body.error ?? "", /Unknown field "rank"/);
+  const done = (await todoCall("POST", "", { text: "Do: it", agentId: null, done: true })).body.todo;
   assert.match((await todoCall("POST", `/${done?.id}`, { order: 1 })).body.error ?? "", /done todo has no order/);
   await todoCall("DELETE", `/${done?.id}`);
   assert.equal(await rawStatus("POST", "/api/todos", { "content-type": "application/json", origin: base }), 403, "not even this page may write");
@@ -329,7 +351,7 @@ test("the events log has a dialog from open to close, and a todo change with the
   assert.deepEqual(states.slice(-2).map((e) => "to" in e && e.to), ["permission", "working"]);
 
   // This test's process is the owner session's pid, so its requests trace back to that session.
-  const made = (await todoCall("POST", "", { text: "Read the deploy log" })).body.todo;
+  const made = (await todoCall("POST", "", { text: "Read: the deploy log", agentId: null })).body.todo;
   const [logged] = (await eventsOf("type=todo")).slice(-1);
   assert.deepEqual(logged?.type === "todo" && [logged.op, logged.todo, logged.by, logged.caller?.agent, logged.caller?.name],
     ["create", made?.id, "api", "owner", "SEG-387 fixer"]);
@@ -362,7 +384,7 @@ test("a session can be named by its name or the start of its id, and a todo by t
   assert.match(short.body.error, /at least 4 characters/);
   const waited = await waitFor("agent=docs-1&until=working&timeout=2");
   assert.deepEqual([waited.body.reason, waited.body.agent?.id], ["matched", "bystander"]);
-  const made = (await todoCall("POST", "", { text: "Check the docs build", agentId: "docs-1", order: 0 })).body.todo;
+  const made = (await todoCall("POST", "", { text: "Check: the docs build", agentId: "docs-1", order: 0 })).body.todo;
   assert.deepEqual([made?.agentId, made?.order], ["bystander", 1], "stored by id, and order 0 is first");
   const moved = await todoCall("POST", `/${made?.id.slice(0, 8)}`, { order: 2 });
   assert.deepEqual([moved.status, moved.body.todo?.order], [200, 2]);
@@ -394,7 +416,7 @@ test("a spawn in a folder Claude Code will ask to trust answers at once, and a t
     const reply = body as SpawnReply & { blocked?: string; todo?: ListedTodo };
     assert.equal(status, 202, JSON.stringify(body));
     assert.equal(reply.blocked, "folder-trust");
-    assert.match(reply.todo?.text ?? "", /^Trust the folder .*work\/api in the new session "trust me"$/);
+    assert.match(reply.todo?.text ?? "", /^Trust: the folder .*work\/api for the new session "trust me"$/);
     // The fake claude registers at once, as if you'd answered the prompt. Its todo ticks itself.
     let todo = (await todoList()).find((t) => t.id === reply.todo?.id);
     for (let i = 0; i < 50 && !todo?.done; i++) { await pause(100); todo = (await todoList()).find((t) => t.id === reply.todo?.id); }
@@ -410,7 +432,7 @@ test("a spawn in a folder Claude Code will ask to trust answers at once, and a t
 });
 
 test("a session that ends is listed as gone, and a wait on it says gone", async () => {
-  const owners = (await todoCall("POST", "", { text: "Restart it with the new token", agentId: "owner" })).body.todo;
+  const owners = (await todoCall("POST", "", { text: "Restart: it with the new token", agentId: "owner" })).body.todo;
   const waiting = waitFor("agent=owner&until=review&timeout=10");
   await pause(200);
   // Out of the registry too, or the next registry read brings it back.
@@ -424,7 +446,7 @@ test("a session that ends is listed as gone, and a wait on it says gone", async 
   const again = await waitFor("agent=owner&until=review");
   assert.deepEqual([again.status, again.body.reason], [200, "gone"], "a wait on a gone session answers at once");
   assert.equal((await getJson("/api/agents/owner/last")).status, 200, "its last reply is still readable");
-  assert.equal(gone.flag?.reason, "Restart it with the new token", "its todo still flags it while it's listed as gone");
+  assert.equal(gone.flag?.reason, "Restart: it with the new token", "its todo still flags it while it's listed as gone");
   await todoCall("POST", `/${owners?.id}`, { done: true });
   assert.equal((await findIn("owner", "/api/agents?state=gone"))?.flag, null, "and ticking it off clears that");
 });
@@ -446,7 +468,7 @@ test("the to-do list and its flags survive a restart", async () => {
   await start();
   for (let i = 0; i < 50 && !(await findIn("bystander")); i++) await pause(100);
   assert.deepEqual(await todoList(), saved);
-  assert.equal((await findIn("bystander"))?.flag?.reason, "Approve the docs deploy");
+  assert.equal((await findIn("bystander"))?.flag?.reason, "Approve: the docs deploy");
 });
 
 test("a wait retried across a restart still answers, and the log says the first try was dropped", async () => {
@@ -489,4 +511,106 @@ test("a second server on the same port and config stops before it writes to the 
   assert.equal(new Set(seqs).size, seqs.length, "every seq in the log is unique");
   assert.equal(code, 1);
   assert.match(said, /Is The AI Crowd already running\?/);
+});
+
+// From here on the server runs with a 1 s grace period and pushes to a session named Manager.
+// A wait for a condition the server reaches on its own, such as a todo it makes.
+async function until<T>(what: string, check: () => Promise<T | undefined>): Promise<T> {
+  for (let i = 0; i < 60; i++) {
+    const v = await check();
+    if (v !== undefined) return v;
+    await pause(100);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+const pushes = async () => (await readFile(join(home, "cmux-messages.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]);
+// home is set once the tests start, so this is read then.
+const docs = { get cwd() { return join(home, "work", "docs"); } };
+let managerId = "";
+
+test("an ask that outlasts the grace period becomes a todo, the manager hears of it, and it ticks itself when answered", async () => {
+  await hook("PostToolUse", "bystander", { tool_name: "AskUserQuestion" });
+  // An open todo linked to a session already stands for its asks, and watches it. Start with none.
+  for (const t of await todoList()) await todoCall("DELETE", `/${t.id}`);
+  await writeFile(join(home, ".config", "the-ai-crowd", "config.json"), line({ dialogGraceS: 1, pushTo: "Manager" }));
+  server?.kill();
+  await start();
+  const spawned = await postSpawn({ name: "Manager", cwd: join(home, "work") });
+  managerId = spawned.body.agent?.id ?? "";
+  assert.equal(spawned.status, 201);
+  await hook("Notification", managerId, { notification_type: "idle_prompt" }, { "x-cmux-surface": "SURF-MGR", "x-cmux-workspace": "WS-2" });
+  await hook("Notification", "bystander", { ...docs, notification_type: "idle_prompt" }, { "x-cmux-surface": "SURF-DOCS", "x-cmux-workspace": "WS-3" });
+  const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
+
+  // Answered within the grace period: no todo.
+  await hook("PreToolUse", "bystander", { ...docs, tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Quick one?" }] } });
+  await pause(300);
+  await hook("PostToolUse", "bystander", { ...docs, tool_name: "AskUserQuestion" });
+  await pause(1500);
+  assert.equal((await todoList()).filter((t) => t.kind === "dialog").length, 0, "an ask answered in time never reaches the list");
+
+  await hook("PreToolUse", "bystander", { ...docs, tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "JSON or table?" }] } });
+  const todo = await until("the dialog todo", async () => (await todoList()).find((t) => t.kind === "dialog" && t.order !== null));
+  assert.deepEqual([todo.text, todo.agentId, todo.detail], ["Answer: JSON or table?", "bystander", "docs-1 asks:\n\nJSON or table?"]);
+  const [message] = await until("the push", async () => ((await pushes()).length ? pushes() : undefined));
+  assert.deepEqual(message?.slice(0, 4), ["SURF-MGR", "--from", "The AI Crowd", "--"], "to the manager's pane, through its hooks");
+  assert.match(message?.[4] ?? "", /"docs-1" has been asking for \d+ s: JSON or table\?\nTodo \w{8} is on the list as "Answer: JSON or table\?"/);
+
+  const inbox = await getJson<{ blocked: boolean; queued: number; cmux: { queued: number; oldestAt: number } }>("/api/agents/docs-1/inbox");
+  assert.deepEqual([inbox.status, inbox.body.blocked, inbox.body.queued, inbox.body.cmux.queued], [200, true, 1, 1], "cmux holds a message it can't deliver yet");
+  assert.ok(Math.abs(Date.now() - 30_000 - inbox.body.cmux.oldestAt) < 5000);
+
+  await hook("PostToolUse", "bystander", { ...docs, tool_name: "AskUserQuestion" });
+  const ticked = await until("the tick", async () => (await todoList()).find((t) => t.id === todo.id && t.done));
+  assert.equal(ticked.order, null);
+  const by = (await eventsOf(`type=todo&after=${mark}`)).filter((e) => e.type === "todo" && e.todo === todo.id).map((e) => e.type === "todo" && e.by);
+  assert.deepEqual(by, ["auto:dialog", "auto:state-left"]);
+  const pushed = await eventsOf(`type=push&after=${mark}`);
+  assert.deepEqual(pushed.map((e) => e.type === "push" && [e.reason, e.agent, e.todo, e.ok]), [["dialog", "bystander", todo.id, true]]);
+
+  type Feed = { next: number; more: boolean; items: { type: string; summary: string; todo?: string }[] };
+  const feed = (await getJson<Feed>(`/api/feed?after=${mark}`)).body;
+  assert.deepEqual(feed.items.filter((i) => i.todo === todo.id || i.type === "push").map((i) => i.summary), [
+    `New todo: "Answer: JSON or table?" (by auto:dialog)`,
+    "Told Manager about a new dialog todo in docs-1",
+    `Todo done: "Answer: JSON or table?" (by auto:state-left)`,
+  ]);
+  assert.ok(feed.items.some((i) => i.summary === "docs-1 asks: JSON or table?"));
+  assert.equal(feed.more, false);
+  assert.deepEqual((await getJson<Feed>(`/api/feed?after=${feed.next}`)).body.items, [], "next is the cursor");
+});
+
+test("your first prompt in a session you clicked a todo for goes to the manager; the rest fold into one feed item", async () => {
+  // A fresh session, so no earlier click or todo watches it.
+  const cwd = join(home, "work", "fresh");
+  await mkdir(cwd, { recursive: true });
+  const id = (await postSpawn({ name: "fresh", cwd })).body.agent?.id ?? "";
+  const dir = join(home, ".claude", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+  await mkdir(dir, { recursive: true });
+  // A prompt you typed, as Claude Code writes it to the transcript.
+  const type = (uuid: string, text: string) =>
+    writeFile(join(dir, `${id}.jsonl`), `${line({ type: "user", uuid, timestamp: new Date().toISOString(), origin: { kind: "human" }, message: { content: text } })}\n`, { flag: "a" });
+  const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
+  const turns = async (n: number) => ((await eventsOf(`type=human-turn&after=${mark}`)).length === n ? true : undefined);
+
+  await type("u-before", "Not watched yet");
+  await until("the first prompt", () => turns(1));
+  await pause(300);
+  assert.equal((await pushes()).length, 1, "a session nobody watches: no push");
+
+  assert.equal(await pagePost(`/api/jump/${id}?via=todo&client=tab-2`), 200);
+  await type("u-1", "Yes, ship 753 now");
+  const sent = await until("the turn push", async () => ((await pushes()).length === 2 ? pushes() : undefined));
+  assert.match(sent[1]?.[4] ?? "", /^You typed in "fresh", which is watched: "Yes, ship 753 now"/);
+  await pause(2200);
+  await type("u-2", "And tag it");
+  await until("the third prompt", () => turns(3));
+  await pause(300);
+  assert.equal((await pushes()).length, 2, "only the first prompt after the click is pushed");
+
+  type Feed = { items: { type: string; summary: string; turns?: { count: number; uuids: string[] } }[] };
+  const folded = (await getJson<Feed>(`/api/feed?after=${mark}`)).body.items.filter((i) => i.type === "turns");
+  assert.equal(folded.length, 1, "three prompts seconds apart are one item");
+  assert.deepEqual(folded[0]?.turns?.uuids, ["u-before", "u-1", "u-2"]);
+  assert.match(folded[0]?.summary ?? "", /^3 human prompts in fresh over \d+ s, first "Not watched yet", last "And tag it"$/);
 });

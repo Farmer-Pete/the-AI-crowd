@@ -15,7 +15,8 @@ export type Seen = { promptUuid?: string; promptText?: string; queued?: number; 
 // A session as the last look saw it. state and queued are null when unknown, as after a restart until
 // the first look, so that look logs no change it can't vouch for.
 type Last = { state: State | null; since: number; queued: number | null; title: string; cwd: string };
-type Dialog = { kind: "question" | "permission"; at: number; clicked: boolean };
+// A dialog open now: what kind, since when, what it asks, and whether you clicked through to it from the page.
+export type Dialog = { kind: "question" | "permission"; at: number; ask: string; clicked: boolean };
 const isDialog = (s: State): s is Dialog["kind"] => s === "question" || s === "permission";
 
 export function createObserver(events: Events, clock: () => number = Date.now) {
@@ -32,7 +33,7 @@ export function createObserver(events: Events, clock: () => number = Date.now) {
     else if (e.type === "session" && e.op === "start") last.set(e.agent, { state: null, since: e.at, queued: null, title: e.title, cwd: e.cwd });
     else if (e.type === "session") { last.delete(e.agent); dialogs.delete(e.agent); }
     else if (e.type === "state") { const l = last.get(e.agent); if (l) Object.assign(l, { state: e.to, since: e.at }); }
-    else if (e.type === "dialog.open") dialogs.set(e.agent, { kind: e.kind, at: e.at, clicked: false });
+    else if (e.type === "dialog.open") dialogs.set(e.agent, { kind: e.kind, at: e.at, ask: e.ask, clicked: false });
     else if (e.type === "dialog.close") dialogs.delete(e.agent);
   }
 
@@ -60,7 +61,7 @@ export function createObserver(events: Events, clock: () => number = Date.now) {
         // A dialog still open from before a restart stays open while the session still asks.
         if (dialogs.has(a.id) && dialogs.get(a.id)?.kind !== a.state) closeDialog(a.id, a.state);
         if (isDialog(a.state) && !dialogs.has(a.id)) {
-          dialogs.set(a.id, { kind: a.state, at: now, clicked: false });
+          dialogs.set(a.id, { kind: a.state, at: now, ask: a.detail, clicked: false });
           events.record({ type: "dialog.open", agent: a.id, kind: a.state, ask: a.detail });
         }
       }
@@ -90,5 +91,8 @@ export function createObserver(events: Events, clock: () => number = Date.now) {
     if (d) d.clicked = true;
   }
 
-  return { observe, clicked };
+  // The dialogs open as of the last look, by session.
+  const openDialogs = (): ReadonlyMap<string, Dialog> => dialogs;
+
+  return { observe, clicked, openDialogs };
 }

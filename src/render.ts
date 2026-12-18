@@ -66,6 +66,9 @@ export function renderList(view: ViewAgent[], now: number): string {
 
 // Your to-do list, above the office: open todos in order, then the ones done in the last 5 minutes, ticked.
 // A todo linked to a session names it, and a click jumps there (the page reads data-id, as on a row).
+// An open todo with nowhere to jump says why: its session has ended, or it was made with no session.
+// A dialog todo is tagged, an external one names who you wait on and for how long, and the detail shows
+// on hover.
 // The header is a button that opens and closes the list. The page keeps that choice (see office.ts),
 // and the header always shows the open count, so a closed list hides nothing new.
 export function renderTodos(todos: ListedTodo[], view: ViewAgent[], now: number): string {
@@ -74,8 +77,12 @@ export function renderTodos(todos: ListedTodo[], view: ViewAgent[], now: number)
   if (!open.length && !done.length) return `<section id="todos" class="todos" hidden></section>`;
   const item = (t: ListedTodo) => {
     const a = t.agentId ? view.find((x) => x.id === t.agentId && x.state !== "ended") : undefined;
-    const who = a ? `<span class="for">→ ${esc(a.title)}</span>` : t.agentId ? `<span class="for gone">its session ended</span>` : "";
-    return `<li class="todo${t.done ? " done" : ""}${a ? " linked" : ""}"${a ? jumpAttr(a.id) : ""}>${rank(t.order ?? "✓")}<span class="text">${esc(t.text)}</span>${who}</li>`;
+    const who = a ? `<span class="for">→ ${esc(a.title)}</span>` : t.agentId ? `<span class="for gone">its session ended</span>` :
+      t.done ? "" : `<span class="for none">no session</span>`;
+    const tag = t.kind === "dialog" ? `<span class="kind dialog">asks</span>` :
+      t.kind === "external" && t.waitingOn ? `<span class="kind external">waiting on ${esc(t.waitingOn.who)} · ${ago(t.waitingOn.since, now)}</span>` : "";
+    const tip = t.detail ? ` title="${esc(t.detail)}"` : "";
+    return `<li class="todo${t.done ? " done" : ""}${a ? " linked" : ""}"${a ? jumpAttr(a.id) : ""}>${rank(t.order ?? "✓")}<span class="text"${tip}>${esc(t.text)}</span>${tag}${who}</li>`;
   };
   return `<section id="todos" class="todos"><h2><button type="button" class="todos-toggle" data-act="toggle-todos">` +
     `<span class="chev">▾</span>YOUR TO-DO LIST<span class="open-count">${open.length} open</span></button>` +

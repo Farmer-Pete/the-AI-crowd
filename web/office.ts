@@ -3,13 +3,13 @@
 // and hands the _state and _toast signals to window.crowd.patched().
 // The server strips this file's types and serves it as /office.js.
 
-import type { Activity, ListedTodo, PageState, Settings, Shortcuts, State, Team, Tier, ViewAgent } from "../src/types.ts";
+import type { Activity, ListedTodo, PageSettings, PageState, Shortcuts, State, Team, Tier, ViewAgent } from "../src/types.ts";
 
 // ============================================================================
 // State from the server
 // ============================================================================
 
-let settings: Settings = { muted: false, popBubbles: true, sound: "office", urgentSound: true, reviewSound: false, tabCount: true, hooksDismissed: false };
+let settings: PageSettings = { muted: false, popBubbles: true, sound: "office", urgentSound: true, reviewSound: false, tabCount: true, hooksDismissed: false };
 let agents: ViewAgent[] = [];               // latest from the server, plus ghosts of sessions that just left
 let todos: ListedTodo[] = [];               // your to-do list, open ones first
 let hooks = false;                          // has the plugin sent any hook event?
