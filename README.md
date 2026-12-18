@@ -168,7 +168,7 @@ Set `pushTo` in `config.json` to a session's name, such as `"Manager"`, and the 
 - A new `dialog` todo: who asks, for how long, and the todo.
 - Your first prompt in a watched session. A session is watched while an open todo links to it, and for `triggerHorizonH` (2) hours after you click a todo for it or the `pushTo` session waits on it. One push per such cause: your later prompts there go to the feed only.
 
-Each push is a `push` event, with `ok` and, when it failed, `error`. With `pushTo` empty, the default, the server pushes nothing.
+`pushTo` must name a running session: one that ended doesn't count. Each push is a `push` event, with `ok` and, when it failed, `error`. A turn push that failed doesn't count, so your next prompt there tries again. With `pushTo` empty, the default, the server pushes nothing.
 
 **`GET /api/feed`** is what happened since you last asked, one line each in `summary`: todos, dialogs, spawns, sessions starting and ending, messages stuck behind a dialog, pushes, and human prompts. Your prompts in one session fold into one item while each comes within `feedCollapseMin` (10) minutes of the one before, with `count`, the `first` and `last` in full, and every `uuid`. A manager's own prompts stay out. Pass the answer's `next` as `after` the next time. `more: true` means it stopped at 5000 events, so call again at once for the rest. `since`, in epoch milliseconds, starts from a time instead.
 

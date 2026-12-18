@@ -52,8 +52,7 @@ setInterval(() => {}, 1e6);`;
 // The fake cmux: a workspace with the owner's terminal and a browser tab, a manager's workspace, and
 // workspace create, which runs the fake claude unless the name says never. It parses the command line the
 // way a shell would quote it. agent message writes what it's given to cmux-messages.jsonl (one with FAIL
-// in it fails instead), and agent inbox
-// holds one message for SURF-DOCS, sent 30 s ago.
+// in it fails instead), and agent inbox holds one message for SURF-DOCS, sent 30 s ago.
 const FAKE_CMUX = (node: string) => `#!${node}
 const args = process.argv.slice(2);
 if (args[0] === "agent" && args[1] === "message") {
