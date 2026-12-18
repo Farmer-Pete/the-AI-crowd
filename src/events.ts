@@ -22,6 +22,8 @@ export type EventBody =
   | { type: "server"; op: "start" | "stop"; pid: number }
   // A session showed up or left. title and cwd say which it was, since its id alone says little later.
   | { type: "session"; op: "start" | "end"; agent: string; title: string; cwd: string }
+  // A session was found to be team work or not, once (see scope.ts). reason says what decided it.
+  | { type: "session.scope"; agent: string; scope: "team-work" | "other"; reason: string }
   // A session's state changed. msInFrom: how long it was in the old state, when known.
   | { type: "state"; agent: string; from: State; to: State; msInFrom: number | null; detail: string }
   // A session asked you something (question) or asked to run something (permission), and later stopped asking.
@@ -55,7 +57,7 @@ export type EventBody =
 export type EventType = EventBody["type"];
 export type CrowdEvent = EventBody & { seq: number; at: number };
 export const EVENT_TYPES: readonly EventType[] = [
-  "server", "session", "state", "dialog.open", "dialog.close", "human-turn", "queue", "wait.start", "wait.end", "todo", "spawn", "view", "click", "push",
+  "server", "session", "session.scope", "state", "dialog.open", "dialog.close", "human-turn", "queue", "wait.start", "wait.end", "todo", "spawn", "view", "click", "push",
 ];
 
 // How many days the server keeps in memory: it reads that many files back at start, and forgets older

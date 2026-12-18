@@ -1,7 +1,7 @@
 // Reads the tail of a Claude Code session transcript (~/.claude/projects/<cwd>/<id>.jsonl):
 // its AI title, the latest tool call, the latest assistant text, and the background tasks still open.
 
-import { open, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 
@@ -111,26 +111,68 @@ export function lastTurns(text: string, exchanges: number): Turn[] {
   return out.slice(-exchanges).flatMap((ex) => [ex.prompt, ex.reply]).filter((t): t is Turn => t !== undefined).map(capTurn);
 }
 
+// A prompt sent while the session works reaches it mid-turn, recorded as a queued_command attachment
+// that carries its own origin and text, not as a user record.
+const queuedOf = (rec: Rec): Rec | undefined =>
+  rec.type === "attachment" && obj(rec.attachment).type === "queued_command" ? obj(rec.attachment) : undefined;
+// Who sent a prompt, as Claude Code marks it: human, peer, task-notification, or undefined when unmarked.
+const originOf = (rec: Rec): string | undefined => str(obj((queuedOf(rec) ?? rec).origin).kind);
+const textOf = (content: unknown): string =>
+  typeof content === "string" ? content : Array.isArray(content) ? content.map(obj).map((c) => (c.type === "text" ? str(c.text) ?? "" : "")).join("\n") : "";
+
 function promptOf(rec: Rec): Turn | undefined {
-  if (rec.type !== "user") return undefined;
-  const origin = obj(rec.origin);
+  const queued = queuedOf(rec);
+  if (rec.type !== "user" && !queued) return undefined;
+  const origin = obj((queued ?? rec).origin);
   const kind = str(origin.kind);
-  const content = obj(rec.message).content;
-  const text = typeof content === "string" ? content : contentOf(rec).map((c) => (c.type === "text" ? str(c.text) ?? "" : "")).join("\n");
+  const text = textOf(queued ? queued.prompt : obj(rec.message).content);
   const at = timeOf(rec) || null;
   if (kind === "peer") return { role: "user", at, source: "peer", from: str(origin.name), text: str(origin.body) ?? text };
   if (kind === "human" || kind === "task-notification") return { role: "user", at, source: kind, text };
   // Older transcripts mark no origin: a prompt is then a user message that isn't a tool result or meta text.
-  if (kind || rec.isMeta || contentOf(rec).some((c) => c.type === "tool_result") || !text.trim()) return undefined;
+  // An unmarked queued command could be anyone's, so it isn't one.
+  if (kind || queued || rec.isMeta || contentOf(rec).some((c) => c.type === "tool_result") || !text.trim()) return undefined;
   return { role: "user", at, source: "human", text };
 }
 
-function capTurn(t: Turn): Turn {
+function capTurn<T extends { text: string; truncated?: number }>(t: T): T {
   const bytes = Buffer.from(t.text);
   if (bytes.length <= TURN_BYTES) return t;
   const cut = bytes.length - TURN_BYTES;
   // Cutting mid-character leaves a replacement character, so drop it.
   return { ...t, text: `${bytes.subarray(0, TURN_BYTES).toString("utf8").replace(/\uFFFD$/, "")}\n… [cut ${cut} more bytes]`, truncated: cut };
+}
+
+// One prompt in a session, with the uuid of its transcript record: what you typed (source human), or what
+// another session (peer, named in from) or a finished background task sent. A prompt sent mid-turn counts too.
+export type Prompt = {
+  uuid: string; at: number | null; text: string; source: "human" | "peer" | "task-notification"; from?: string; truncated?: number;
+};
+
+// Every prompt in the whole transcript, oldest first, each cut to 16 KiB. It reads the whole file, since a
+// uuid a caller checks may be old: that takes about 100 ms for a 68 MB transcript.
+export async function readPrompts(path: string): Promise<Prompt[] | undefined> {
+  try {
+    return promptsIn(await readFile(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+// Only records that carry an origin count, so an old transcript that marks none has no prompts here:
+// a caller checking your words gets only what Claude Code marked as yours.
+export function promptsIn(text: string): Prompt[] {
+  const out: Prompt[] = [];
+  for (const line of text.split("\n")) {
+    // Most lines are replies, tool results, and bookkeeping. Parsing only these keeps a big file fast.
+    if (!line.includes('"origin"')) continue;
+    let rec: Rec;
+    try { rec = obj(JSON.parse(line)); } catch { continue; }
+    const uuid = str(rec.uuid);
+    const t = uuid && !rec.isSidechain && originOf(rec) ? promptOf(rec) : undefined;
+    if (uuid && t?.source) out.push(capTurn({ uuid, at: t.at, text: t.text, source: t.source, ...(t.from && { from: t.from }) }));
+  }
+  return out;
 }
 
 // How often a topic comes up in the transcript tail, when it last did, and the words around that last time.
@@ -199,7 +241,7 @@ function latest(recs: Rec[]): Transcript {
     if (!out.model && model && model !== "<synthetic>") out.model = model;
     const content = contentOf(rec);
     if (rec.type === "user") for (const c of content) if (c.type === "tool_result") answered.add(c.tool_use_id);
-    if (!out.promptAt && rec.type === "user" && obj(rec.origin).kind === "human") {
+    if (!out.promptAt && originOf(rec) === "human" && (rec.type === "user" || queuedOf(rec))) {
       out.promptAt = timeOf(rec) || undefined;
       out.promptUuid = str(rec.uuid);
       out.promptText = short(promptOf(rec)?.text.trim() ?? "", 200);

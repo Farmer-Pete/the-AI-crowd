@@ -86,6 +86,8 @@ export type Settings = PageSettings & {
   // How long a todo click or a manager's wait on a session keeps it watched: your first prompt there in
   // that time is pushed to pushTo.
   triggerHorizonH: number;
+  // Folders that hold team repos. A session in a folder below one is team work (see scope.ts).
+  teamDirs: string[];
 };
 
 // The user's cmux keys for the right sidebar, shown in the Dock hint. null when unbound.

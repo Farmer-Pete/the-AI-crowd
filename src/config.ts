@@ -27,6 +27,7 @@ export const DEFAULTS: Settings = {
   dialogGraceS: 20,
   feedCollapseMin: 10,
   triggerHorizonH: 2,
+  teamDirs: ["~/Code"],
 };
 const NUMBERS = new Set<keyof Settings>(["dialogGraceS", "feedCollapseMin", "triggerHorizonH"]);
 
@@ -37,6 +38,7 @@ export function loadSettings(): Settings {
     for (const key of Object.keys(DEFAULTS) as (keyof Settings)[]) {
       const v = saved[key];
       if (typeof v !== typeof DEFAULTS[key] || (NUMBERS.has(key) && !(Number(v) >= 0))) continue;
+      if (Array.isArray(DEFAULTS[key]) && !(Array.isArray(v) && v.every((x) => typeof x === "string"))) continue;
       Object.assign(out, { [key]: v });
     }
     if (out.sound !== "beep") out.sound = "office"; // "phone" was the office sounds' old name

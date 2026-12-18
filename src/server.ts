@@ -15,6 +15,7 @@ import { findCaller } from "./caller.ts";
 import { CONFIG_PATH, DEFAULTS, EVENTS_DIR, TODOS_PATH, applySetting, loadSettings, saveSettings } from "./config.ts";
 import { EVENT_TYPES, createEvents, type By, type Caller } from "./events.ts";
 import { createObserver } from "./observe.ts";
+import { createScopes } from "./scope.ts";
 import { folderTrusted } from "./trust.ts";
 import { demoAgents, demoTodos } from "./demo.ts";
 import { agentMessage, createWorkspace, focus, heldMessages, matchPane, notify, readPanes, releaseDockFocus, ttysOf } from "./cmux.ts";
@@ -25,7 +26,7 @@ import { serially } from "./serial.ts";
 import { readShortcuts } from "./shortcuts.ts";
 import { renderChips, renderList, renderTodos } from "./render.ts";
 import { URGENT, createStore, type HookEvent, type Store } from "./store.ts";
-import { readLastTurns, readTranscript, searchTranscript, short, transcriptPath } from "./transcript.ts";
+import { readLastTurns, readPrompts, readTranscript, searchTranscript, short, transcriptPath } from "./transcript.ts";
 import { createTodos, nextTodo, parseTodo, type TodoChange } from "./todos.ts";
 import { readUsage } from "./usage.ts";
 import type { ListedTodo, PageState, Settings, Shortcuts, State, ViewAgent } from "./types.ts";
@@ -43,6 +44,7 @@ const EVENTS_DEFAULT = 500, EVENTS_MAX = 5000;
 const FEED_EVENTS_MAX = 5000;
 const SPAWN_DEFAULT_S = 60, SPAWN_MAX_S = 300;
 const TURNS_MAX = 20;
+const PROMPTS_DEFAULT = 50, PROMPTS_MAX = 500;
 
 const CSP = [
   "default-src 'none'",
@@ -62,6 +64,9 @@ const todos = createTodos(TODOS_PATH);
 // Everything that happens, in one append-only log (see events.ts), and what turns the office into events.
 const events = await createEvents(EVENTS_DIR);
 const observer = createObserver(events);
+// Which sessions are team work, read from their folder or your first prompt there.
+const firstPrompt = async (id: string, cwd: string) => (await readPrompts(transcriptPath(cwd, id)))?.find((p) => p.source === "human")?.text;
+const scopes = createScopes(events, () => settings.teamDirs, firstPrompt);
 // A session's flag is the first open todo linked to it.
 const store = createStore(Date.now, todos.flagOf);
 // Requests to GET /api/wait and POST /api/spawn, and sessions that ended lately. Hook events settle them
@@ -120,6 +125,11 @@ function settle() {
     return { promptUuid: p?.prompt?.uuid, promptAt: p?.prompt?.at, promptText: p?.prompt?.text, queued: p?.queue?.queued, active: w?.target?.active };
   });
   react(view);
+  // The view's cwd starts with ~; scopes needs the absolute path, as the transcript's path does.
+  void scopes.observe(view.flatMap((a) => {
+    const w = store.where(a.id);
+    return a.state === "ended" || !w ? [] : [{ id: a.id, cwd: w.cwd, promptUuid: w.plumbing.prompt?.uuid }];
+  }));
   const roster = view.map((a) => entryFor(LIVE, a));
   departures.observe(roster);
   waiters.settle(view);
@@ -244,7 +254,7 @@ const isViewOp = (s: string): s is (typeof VIEW_OPS)[number] => (VIEW_OPS as rea
 type Reply = { status: number; body: unknown };
 const bad = (status: number, error: string): Reply => ({ status, body: { error } });
 
-const entryFor = (v: View, a: ViewAgent) => rosterEntry(a, v.demo ? undefined : store.where(a.id));
+const entryFor = (v: View, a: ViewAgent) => (v.demo ? rosterEntry(a, undefined) : rosterEntry(a, store.where(a.id), scopes.get(a.id)));
 // A session that ended lately, as it last looked, but with its flag as it is now: its todo may have changed since.
 const reflag = (g: GoneAgent): GoneAgent => ({ ...g, flag: todos.flagOf(g.id) ?? null });
 const goneAgent = (id: string) => { const g = departures.get(id); return g && reflag(g); };
@@ -309,6 +319,36 @@ async function lastReply(ref: string, url: URL): Promise<Reply> {
   const turns = await readLastTurns(transcriptPath(a.cwd, a.id), Math.min(n, TURNS_MAX));
   if (!turns) return bad(404, `No transcript found for "${a.id}".`);
   return { status: 200, body: { id: a.id, name: a.name, title: a.title, state: a.state, turns } };
+}
+
+// GET /api/agents/<id>/prompts: the prompts you typed in a session, oldest first, each with the uuid of
+// its transcript record. A session told "Peter said yes" can check the words against the uuid it was given.
+// since= keeps those after a time in epoch ms; limit= keeps the newest (default 50). uuid= answers that one
+// prompt, or 404 saying what the uuid is instead, such as a message from another session.
+async function prompts(ref: string, url: URL): Promise<Reply> {
+  const f = findAgent(ref);
+  if (!("found" in f)) return notFound(f);
+  const a = f.found;
+  const q = (k: string) => url.searchParams.get(k);
+  const since = q("since") === null ? undefined : Number(q("since"));
+  if (since !== undefined && !Number.isFinite(since)) return bad(400, "since is a time in epoch milliseconds.");
+  const limit = Number(q("limit") ?? PROMPTS_DEFAULT);
+  if (!Number.isInteger(limit) || limit < 1) return bad(400, `limit is a whole number from 1 to ${PROMPTS_MAX}.`);
+  const all = await readPrompts(transcriptPath(a.cwd, a.id));
+  if (!all) return bad(404, `No transcript found for "${a.id}".`);
+  const who = a.name ?? a.title;
+  const shown = ({ uuid, at, text, truncated }: (typeof all)[number]) => ({ uuid, at, text, ...(truncated && { truncated }) });
+  const uuid = q("uuid");
+  if (uuid !== null) {
+    const p = all.find((x) => x.uuid === uuid);
+    if (!p) return bad(404, `No prompt in "${who}" has the uuid ${uuid}.`);
+    const sender = p.source === "peer" ? `another session${p.from ? `, ${p.from}` : ""}` : "a background task";
+    if (p.source !== "human") return bad(404, `The uuid ${uuid} in "${who}" is a message from ${sender}, not a prompt you typed.`);
+    return { status: 200, body: { id: a.id, name: a.name, title: a.title, prompts: [shown(p)] } };
+  }
+  const mine = all.filter((p) => p.source === "human" && (since === undefined || (p.at ?? 0) > since));
+  const kept = mine.slice(-Math.min(limit, PROMPTS_MAX));
+  return { status: 200, body: { id: a.id, name: a.name, title: a.title, more: mine.length > kept.length, prompts: kept.map(shown) } };
 }
 
 // The waits open now, so a stop can log them as dropped.
@@ -723,10 +763,13 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    const last = path.match(/^\/api\/agents\/([^/]+)\/(last|inbox)$/);
+    const last = path.match(/^\/api\/agents\/([^/]+)\/(last|inbox|prompts)$/);
     if (req.method === "GET" && (path === "/api/agents" || path === "/api/wait" || path === "/api/events" || path === "/api/feed" || last)) {
       if (!localHost(req)) { res.writeHead(403).end(); return; }
-      if (last?.[1]) return sendJson(res, last[2] === "inbox" ? await inbox(decodeURIComponent(last[1])) : await lastReply(decodeURIComponent(last[1]), url));
+      if (last?.[1]) {
+        const ref = decodeURIComponent(last[1]);
+        return sendJson(res, last[2] === "inbox" ? await inbox(ref) : last[2] === "prompts" ? await prompts(ref, url) : await lastReply(ref, url));
+      }
       if (path === "/api/agents") return sendJson(res, await listAgents(url));
       if (path === "/api/events") return sendJson(res, listEvents(url));
       if (path === "/api/feed") return sendJson(res, feed(url));

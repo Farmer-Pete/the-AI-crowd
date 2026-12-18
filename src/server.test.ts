@@ -596,15 +596,16 @@ test("an ask that outlasts the grace period becomes a todo, the manager hears of
 
 // A fresh session, so no earlier click or todo watches it, and a way to type in it: a prompt as Claude Code
 // writes it to the transcript, sent now unless sentAt says when.
-async function freshSession(name: string) {
-  const cwd = join(home, "work", name);
+// A spawned session, with its transcript open for writing: type() adds a prompt you typed, write() any record.
+async function freshSession(name: string, cwd = join(home, "work", name)) {
   await mkdir(cwd, { recursive: true });
   const id = (await postSpawn({ name, cwd })).body.agent?.id ?? "";
   const dir = join(home, ".claude", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
   await mkdir(dir, { recursive: true });
+  const write = (rec: object) => writeFile(join(dir, `${id}.jsonl`), `${line(rec)}\n`, { flag: "a" });
   const type = (uuid: string, text: string, sentAt = Date.now()) =>
-    writeFile(join(dir, `${id}.jsonl`), `${line({ type: "user", uuid, timestamp: new Date(sentAt).toISOString(), origin: { kind: "human" }, message: { content: text } })}\n`, { flag: "a" });
-  return { id, type };
+    write({ type: "user", uuid, timestamp: new Date(sentAt).toISOString(), origin: { kind: "human" }, message: { content: text } });
+  return { id, type, write };
 }
 
 test("your first prompt in a session you clicked a todo for goes to the manager, the next one if that push fails; the rest fold into one feed item", async () => {
@@ -743,4 +744,44 @@ test("the next-todo key walks your open todos, passes waits on others, and comes
   assert.equal(await press(), "1/1 Set: SEG-2 story points", "after a tick the key starts at the top");
   for (const t of await todoList()) if (t.order !== null && t.kind !== "external") await todoCall("POST", `/${t.id}`, { done: true });
   assert.equal(await press(), "0/0 Nothing on your list. Carry on.");
+});
+
+type PromptsReply = { error?: string; name: string; more: boolean; prompts: { uuid: string; at: number; text: string }[] };
+
+test("a session told what you said can check it: your prompts come with their uuids, and a uuid that isn't yours says whose it is", async () => {
+  const { id, type, write } = await freshSession("relay");
+  const sentAt = Date.now() - 60_000;
+  await type("u-yes", "Yes, merge #753 tonight.", sentAt);
+  await write({ type: "user", uuid: "u-relay", timestamp: new Date().toISOString(), origin: { kind: "peer", name: "Manager", body: "Peter says merge it" }, message: { content: "relay" } });
+
+  const all = await getJson<PromptsReply>(`/api/agents/${id}/prompts`);
+  assert.equal(all.status, 200);
+  assert.deepEqual(all.body.prompts, [{ uuid: "u-yes", at: Date.parse(new Date(sentAt).toISOString()), text: "Yes, merge #753 tonight." }], "the manager's message isn't yours");
+  assert.equal(all.body.more, false);
+  assert.deepEqual((await getJson<PromptsReply>(`/api/agents/relay/prompts?since=${sentAt}`)).body.prompts, [], "by name, and since= leaves out older ones");
+
+  assert.equal((await getJson<PromptsReply>(`/api/agents/relay/prompts?uuid=u-yes`)).body.prompts[0]?.text, "Yes, merge #753 tonight.");
+  const peer = await getJson<PromptsReply>(`/api/agents/relay/prompts?uuid=u-relay`);
+  assert.equal(peer.status, 404);
+  assert.equal(peer.body.error, `The uuid u-relay in "relay" is a message from another session, Manager, not a prompt you typed.`);
+  assert.equal((await getJson<PromptsReply>(`/api/agents/relay/prompts?uuid=u-none`)).status, 404);
+  assert.equal((await getJson(`/api/agents/relay/prompts?since=yesterday`)).status, 400);
+  assert.equal(await rawStatus("GET", `/api/agents/relay/prompts`, { host: "evil.example" }), 403);
+});
+
+test("the roster says which sessions are team work and why, decided once from the folder or your first prompt", async () => {
+  const team = await freshSession("nca", join(home, "Code", "nca"));
+  const hand = await freshSession("byhand");
+  const scopeOf = async (ref: string) => { const a = await findIn(ref); return a?.scope ? [a.scope, a.scopeReason] : undefined; };
+
+  assert.deepEqual(await until("the folder's scope", () => scopeOf(team.id)), ["team-work", "its folder ~/Code/nca is in ~/Code"]);
+  assert.equal((await findIn(hand.id))?.scope, null, "undecided until you type there");
+  await hand.type("u-first", "Review PR#447 with me");
+  assert.deepEqual(await until("the prompt's scope", () => scopeOf(hand.id)), ["team-work", "your first prompt names #447"]);
+  await hand.type("u-second", "Never mind, download a video");
+  await pause(2500);
+  assert.deepEqual(await scopeOf(hand.id), ["team-work", "your first prompt names #447"], "a later prompt changes nothing");
+  assert.equal((await findIn("bystander"))?.scope, null, "a transcript with no origin marks has no prompt of yours");
+  const logged = (await eventsOf("type=session.scope")).map((e) => e.type === "session.scope" && e.agent);
+  assert.deepEqual(logged.filter((a) => a === hand.id || a === team.id).toSorted(), [hand.id, team.id].toSorted(), "one event each");
 });

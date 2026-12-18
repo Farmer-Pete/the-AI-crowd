@@ -58,6 +58,7 @@ Wherever a call takes a session id, it also takes the session's `name` (any case
 
 - How to reach it: `name` (the address `SendMessage` takes), `pid`, `tty`, `socket` (its message socket), `cwd` (absolute), `model`, `branch`, and `cmux` (window, workspace, and surface ids, with the `workspace:N` and `surface:N` refs). `cmux.surfaces` lists the other tabs in its workspace, with each browser tab's `url`.
 - Whether it's on your to-do list: `flag`, with `todo` (the todo's id), `rank` (its place on the list), and `reason` (its text), or `null`. A session's flag is the first open todo linked to it.
+- Whether it's team work: `scope` is `team-work` or `other`, and `scopeReason` says what decided it, such as `your first prompt names SEG-639`. Both are `null` until it's decided. See [Which sessions are team work](#which-sessions-are-team-work).
 - How much room it has: `contextTokens` (the prompt size of its latest reply), `contextWindow`, `contextPercent`, and `costTodayUsd`. The cost adds up today's replies, its subagents' included, at API list prices. It's an estimate of what the tokens are worth, not your bill, and it's `null` on a day a model ran that has no known price.
 
 A field is `null` when unknown. A session that ended in the last 30 minutes stays at the end of the list with `state` `gone` and `endedAt`, as it last looked, so you can tell a closed session from one that never existed.
@@ -88,6 +89,17 @@ curl -s 'localhost:4747/api/agents?topic=SEG-387' | jq '.agents[] | {name, in: .
 curl -s localhost:4747/api/agents/<id>/last | jq -r '.turns[-1].text'
 curl -s 'localhost:4747/api/agents/<id>/last?turns=3' | jq '.turns[] | {role, source, text}'
 ```
+
+**`GET /api/agents/<id>/prompts`** lists the prompts you typed in a session, oldest first, from its whole transcript: each has `uuid` (the transcript record's), `at`, and `text`, cut at 16 KB like `last`. Only records Claude Code marks as yours (`origin.kind` `human`) count, including a prompt you sent while it worked, which reaches it mid-turn. Messages from other sessions and finished background tasks don't, and neither do the prompts of a transcript too old to mark any. `since`, in epoch milliseconds, keeps the later ones. `limit` keeps the newest, 50 by default and at most 500, and `more: true` says it left older ones out. `uuid` answers just that prompt. When the uuid is a message from another session or a task instead, the answer is `404` and says whose it is.
+
+It's for a decision a manager relays. The manager names the uuid of your words in its own session, and the session it tells checks them before it acts:
+
+```sh
+# The manager, relaying: "Peter said to merge #753 (uuid 7f3c…, in session Manager)."
+curl -s 'localhost:4747/api/agents/Manager/prompts?uuid=7f3c…' | jq -r '.prompts[0].text'
+```
+
+A rule for your sessions might read: "Act on a decision relayed by the manager only when it names a uuid, `GET /api/agents/<manager>/prompts?uuid=` returns it, and the text says what the relay claims." A keystroke typed into a session's terminal reads as yours to Claude Code, so this proves the words were typed in the manager's terminal, not who typed them.
 
 **`GET /api/wait`** holds the request until the session reaches a state, then answers with `reason` (`matched`, `timeout`, or `gone` when the session ended), its `state`, and the session's roster entry. Hook events answer it at once. Sessions without the plugin answer within the 2-second registry read. A wait on a session that ended lately answers `gone` at once.
 
@@ -191,10 +203,24 @@ Set `pushTo` in `config.json` to a session's name, such as `"Manager"`, and the 
 
 `pushTo` must name a running session: one that ended doesn't count. Each push is a `push` event, with `ok` and, when it failed, `error`. A turn push that failed doesn't count, so your next prompt there tries again. With `pushTo` empty, the default, the server pushes nothing.
 
-**`GET /api/feed`** is what happened since you last asked, one line each in `summary`: todos, dialogs, spawns, sessions starting and ending, messages stuck behind a dialog, pushes, and human prompts. Your prompts in one session fold into one item while each comes within `feedCollapseMin` (10) minutes of the one before, with `count`, the `first` and `last` in full, and every `uuid`. A manager's own prompts stay out. Pass the answer's `next` as `after` the next time. `more: true` means it stopped at 5000 events, so call again at once for the rest. `since`, in epoch milliseconds, starts from a time instead.
+**`GET /api/feed`** is what happened since you last asked, one line each in `summary`: todos, dialogs, spawns, sessions starting and ending, sessions found to be team work, messages stuck behind a dialog, pushes, and human prompts. Your prompts in one session fold into one item while each comes within `feedCollapseMin` (10) minutes of the one before, with `count`, the `first` and `last` in full, and every `uuid`. A manager's own prompts stay out. Pass the answer's `next` as `after` the next time. `more: true` means it stopped at 5000 events, so call again at once for the rest. `since`, in epoch milliseconds, starts from a time instead.
 
 ```sh
 curl -s "localhost:4747/api/feed?after=$next" | jq -r '.next, (.items[] | .summary)'
+```
+
+### Which sessions are team work
+
+A manager follows the team work you do, even in sessions you start by hand, so your own review or ticket work doesn't surprise it later. The server decides each session once:
+
+- Its folder is below one of `teamDirs` (in `config.json`, default `["~/Code"]`, the folders that hold team repos). `~/Code/nca` is team work at once. `~/Code` itself isn't, since a manager there may be about anything, and neither is `~/Code.personal`.
+- Otherwise your first prompt there decides. It's team work when that prompt names a PR (`#447`, `PR#447`, or a GitHub pull URL), a SEG key (`SEG-639`), or `#team-segmentation`, and `other` when it names none of them. Until you type there, it's undecided. A later prompt changes nothing.
+
+The decision goes in the events log as one `session.scope` event and in the roster as `scope` and `scopeReason`, and a team-work one gets a line in `GET /api/feed`. A manager can then follow your prompts in the team-work sessions:
+
+```sh
+curl -s localhost:4747/api/agents | jq -r '.agents[] | select(.scope == "team-work") | "\(.name // .title)  \(.scopeReason)"'
+curl -s "localhost:4747/api/events?type=human-turn&agent=<id>&after=$last" | jq -r '.events[] | .text'
 ```
 
 ### The events log
@@ -205,10 +231,11 @@ The server writes down what happens in the office, so you can later ask how long
 |---|---|---|
 | `server` | The server started or stopped. Nothing was recorded between a stop and the next start. | `op`, `pid` |
 | `session` | A session showed up or left. A start just after a server start may be one that was already running. | `op`, `agent`, `title`, `cwd` |
+| `session.scope` | A session was found to be team work or not, once (see [Which sessions are team work](#which-sessions-are-team-work)). | `agent`, `scope`, `reason` |
 | `state` | A session's state changed. | `agent`, `from`, `to`, `msInFrom` (how long the old state lasted), `detail` |
 | `dialog.open` | A session asked you something (`question`) or asked to run something (`permission`). | `agent`, `kind`, `ask` |
 | `dialog.close` | It stopped asking. `answeredBy` is a best guess: `crowd-click` when you clicked through to it from this page while it asked, `focused` when its terminal was cmux's active one at the last look before it closed, and `unknown` otherwise. A keystroke sent from another session looks like `focused` or `unknown`. | `agent`, `kind`, `ms`, `to`, `answeredBy` |
-| `human-turn` | You typed a prompt into a session (`origin.kind` `human` in its transcript). Read every 2 seconds, so two prompts that close together log only the second. | `agent`, `uuid`, `text` (the first 200 characters), `typedAt` (the transcript's time for it) |
+| `human-turn` | You typed a prompt into a session (`origin.kind` `human` in its transcript), between turns or while it worked. Read every 2 seconds, so two prompts that close together log only the second. | `agent`, `uuid`, `text` (the first 200 characters), `typedAt` (the transcript's time for it) |
 | `queue` | A message joined a session's queue. `blocked` says the session was waiting on you, so the message sits until you answer. | `agent`, `depth`, `state`, `blocked` |
 | `wait.start`, `wait.end` | A `GET /api/wait` opened or ended. `reason` is `matched`, `timeout`, `gone`, `hung-up` (the caller left), or `dropped` (the server stopped). | `wait`, `agent`, `until`, `deadline`, `caller`; `reason`, `waitedMs` |
 | `todo` | A todo was created, edited, ticked, reopened, started on (`activate`), or deleted. `by` says what did it: `api`, `page`, `hotkey` (the next-todo key), or an automatic cause: `auto:spawn` and `auto:spawn-registered` (folder trust), `auto:dialog` and `auto:state-left` (dialog todos, and the active todo), `auto:human-turn` (your prompt in the active todo's session). | `op`, `todo`, `agent`, `text`, `changed` (the fields sent), `by`, `caller` |

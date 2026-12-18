@@ -4,6 +4,7 @@
 
 import type { PaneInfo, SurfaceInfo } from "./cmux.ts";
 import { URGENT, type Pane, type Plumbing } from "./store.ts";
+import type { Scope } from "./scope.ts";
 import type { TopicHits } from "./transcript.ts";
 import type { Flag, State, ViewAgent } from "./types.ts";
 
@@ -24,9 +25,10 @@ type CmuxPlace = {
 
 // One session in the roster: what the page shows, plus how to reach it and how much room it has left.
 // cwd is the absolute path. The rest is null when unknown, as for a demo agent or a session outside cmux.
-// flag is null when no open todo is linked to it.
+// flag is null when no open todo is linked to it. scope says whether it's team work (see scope.ts), and
+// scopeReason what decided it; both are null until that's decided.
 export type RosterAgent = Omit<ViewAgent, "flag"> & {
-  flag: Flag | null;
+  flag: Flag | null; scope: Scope["scope"] | null; scopeReason: string | null;
   name: string | null; pid: number | null; tty: string | null; socket: string | null; model: string | null; branch: string | null;
   contextTokens: number | null; contextWindow: number | null; contextPercent: number | null; costTodayUsd: number | null;
   cmux: CmuxPlace | null;
@@ -38,7 +40,7 @@ export type Listed = RosterAgent | GoneAgent;
 
 type Where = { pane: Pane; target?: PaneInfo; plumbing: Plumbing; cwd: string } | undefined;
 
-export function rosterEntry(a: ViewAgent, where: Where): RosterAgent {
+export function rosterEntry(a: ViewAgent, where: Where, scope?: Scope): RosterAgent {
   const p = where?.plumbing ?? {};
   const u = p.usage;
   const t = where?.target;
@@ -52,7 +54,7 @@ export function rosterEntry(a: ViewAgent, where: Where): RosterAgent {
       ? { window: null, workspace: where.pane.workspace ?? null, workspaceRef: null, surface: where.pane.surface, surfaceRef: null, surfaces: [] }
       : null;
   return {
-    ...a, cwd: where?.cwd || a.cwd, flag: a.flag ?? null,
+    ...a, cwd: where?.cwd || a.cwd, flag: a.flag ?? null, scope: scope?.scope ?? null, scopeReason: scope?.reason ?? null,
     name: p.name ?? null, pid: p.pid ?? null, tty: p.tty ?? null, socket: p.socket ?? null, model: p.model ?? null, branch: p.branch ?? null,
     contextTokens: u?.contextTokens ?? null, contextWindow: u?.contextWindow ?? null, contextPercent: u?.contextPercent ?? null, costTodayUsd: u?.costTodayUsd ?? null,
     cmux,

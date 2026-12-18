@@ -1,6 +1,6 @@
 // GET /api/feed: what happened since a cursor, one line each, for a manager to read at every wake. It's a
-// filtered read of the events log (see events.ts): todos, dialogs, spawns, sessions, messages stuck behind
-// a dialog, pushes, and your prompts. Your prompts in one session fold into one item while each comes
+// filtered read of the events log (see events.ts): todos, dialogs, spawns, sessions, team-work sessions,
+// messages stuck behind a dialog, pushes, and your prompts. Your prompts in one session fold into one item while each comes
 // within feedCollapseMin of the one before, so a long review session is a few items, not a hundred.
 
 import type { CrowdEvent } from "./events.ts";
@@ -14,7 +14,7 @@ export type FeedItem = {
 };
 
 // The event types the feed reads.
-export const FEED_TYPES: ReadonlySet<string> = new Set(["todo", "dialog.open", "dialog.close", "spawn", "session", "human-turn", "queue", "push"]);
+export const FEED_TYPES: ReadonlySet<string> = new Set(["todo", "dialog.open", "dialog.close", "spawn", "session", "session.scope", "human-turn", "queue", "push"]);
 
 export function took(ms: number): string {
   const s = Math.round(ms / 1000);
@@ -34,6 +34,7 @@ function summary(e: CrowdEvent, name: string): string | null {
     case "dialog.close": return e.to === "ended" ? `${name} ended while asking` : `${name} stopped asking after ${took(e.ms)} (answered: ${e.answeredBy})`;
     case "spawn": return `"${e.name}" ${SPAWN_WORDS[e.op]}`;
     case "session": return `${e.title} ${e.op === "start" ? `started in ${e.cwd}` : "ended"}`;
+    case "session.scope": return e.scope === "team-work" ? `${name} is team work: ${e.reason}` : null;
     case "queue": return e.blocked ? `A message waits behind ${name}'s ${e.state} (${e.depth} queued)` : null;
     case "push": return `Told ${e.to} about ${e.reason === "dialog" ? "a new dialog todo" : "a human prompt"} in ${name}${e.ok ? "" : `, but couldn't: ${e.error}`}`;
     default: return null;

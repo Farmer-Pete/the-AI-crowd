@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { describeTool, firstLine, lastTurns, parseTail, searchTail } from "./transcript.ts";
+import { describeTool, firstLine, lastTurns, parseTail, promptsIn, searchTail } from "./transcript.ts";
 import { topicPattern } from "./api.ts";
 
 const line = (o: object) => JSON.stringify(o);
@@ -192,4 +192,37 @@ test("a background shell is listed by its description until its notification has
   const tail = shell("b1", "Wait for the preview deploy to finish", "2026-10-22T10:00:01Z").join("\n");
   assert.deepEqual(parseTail(tail).shells, [{ id: "b1", label: "Wait for the preview deploy to finish", at: Date.parse("2026-10-22T10:00:01Z") }]);
   assert.deepEqual(parseTail([tail, notify("b1", "completed")].join("\n")).shells, []);
+});
+
+test("the prompts in a transcript say who sent each one, mid-turn ones too, and only Claude Code's own origin mark makes one yours", () => {
+  const ts = "2026-12-18T15:00:00.000Z";
+  const text = [
+    line({ type: "user", uuid: "u-old", timestamp: ts, message: { content: "No origin: an older Claude Code" } }),
+    line({ type: "user", uuid: "u-you", timestamp: ts, origin: { kind: "human" }, message: { content: [{ type: "text", text: "Yes, merge it" }] } }),
+    line({ type: "user", uuid: "u-mgr", timestamp: ts, origin: { kind: "peer", name: "Manager", body: "Peter says merge it" }, message: { content: "<cross-session-message>" } }),
+    line({ type: "user", uuid: "u-task", timestamp: ts, origin: { kind: "task-notification" }, message: { content: "<task-notification>" } }),
+    line({ type: "user", uuid: "u-side", isSidechain: true, timestamp: ts, origin: { kind: "human" }, message: { content: "A subagent's prompt" } }),
+    line({ type: "user", timestamp: ts, origin: { kind: "human" }, message: { content: "No uuid" } }),
+    line({ type: "attachment", uuid: "u-mid", timestamp: ts, attachment: { type: "queued_command", prompt: "And tag it", origin: { kind: "human" } } }),
+    line({ type: "attachment", uuid: "u-mid-peer", timestamp: ts, attachment: { type: "queued_command", prompt: "<msg>", origin: { kind: "peer", name: "Manager", body: "Status?" } } }),
+    line({ type: "assistant", uuid: "a-1", message: { content: [{ type: "text", text: "Merging" }] } }),
+  ].join("\n");
+  assert.deepEqual(promptsIn(text).map((p) => [p.uuid, p.source, p.from, p.text]), [
+    ["u-you", "human", undefined, "Yes, merge it"],
+    ["u-mgr", "peer", "Manager", "Peter says merge it"],
+    ["u-task", "task-notification", undefined, "<task-notification>"],
+    ["u-mid", "human", undefined, "And tag it"],
+    ["u-mid-peer", "peer", "Manager", "Status?"],
+  ]);
+  assert.equal(promptsIn(text)[0]?.at, Date.parse(ts));
+});
+
+test("a prompt you send while the session works counts as your latest", () => {
+  const tail = [
+    line({ type: "user", uuid: "u-1", timestamp: "2026-12-18T15:00:00.000Z", origin: { kind: "human" }, message: { content: "Fix it" } }),
+    line({ type: "attachment", uuid: "u-2", timestamp: "2026-12-18T15:01:00.000Z", attachment: { type: "queued_command", prompt: "and add a test", origin: { kind: "human" } } }),
+    line({ type: "attachment", uuid: "u-3", timestamp: "2026-12-18T15:02:00.000Z", attachment: { type: "queued_command", prompt: "status?", origin: { kind: "peer" } } }),
+  ].join("\n");
+  const t = parseTail(tail);
+  assert.deepEqual([t.promptUuid, t.promptText, t.promptAt], ["u-2", "and add a test", Date.parse("2026-12-18T15:01:00.000Z")]);
 });
