@@ -153,6 +153,8 @@ test("a message from another session leaves the queue when it is removed, and po
   const t = parseTail(tail.join("\n"));
   assert.deepEqual([t.queued, t.oldestQueuedAt], [1, Date.parse("2026-12-18T10:00:00Z")], "the remove takes the message with no content");
   assert.equal(parseTail([...tail, op("enqueue", undefined, "2026-12-18T10:03:00Z"), op("popAll", "", "2026-12-18T10:04:00Z")].join("\n")).queued, 0);
+  const cut = [op("enqueue", undefined, "2026-12-18T10:05:00Z"), op("remove", "typed before the tail", "2026-12-18T10:06:00Z")];
+  assert.equal(parseTail(cut.join("\n")).queued, 1, "a remove of your own message from before the tail leaves the peer's waiting");
 });
 
 // Records shaped like Claude Code's: a launch's toolUseResult, then a queued <task-notification>.
