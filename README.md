@@ -127,7 +127,7 @@ A manager session keeps a to-do list for you: what you, in person, must do, in o
 A click on an open todo starts you on it: it becomes the active todo, the only one, and the page jumps to its session when it has one. The page's toast leads with the action, so you know what to do before the window has drawn. The active todo ticks itself, logged with the cause, when:
 
 - you type a prompt in its session after you started on it (`auto:human-turn`), or
-- its session was asking you something when you started on it, and stops asking (`auto:state-left`).
+- its session was asking you something when you started on it, and stops asking (`auto:state-left`). A session that ends while it asks hasn't been answered, so its todo stays open.
 
 A tick you didn't mean shows in the DONE group, and `"done": false` through the API reopens it. The page can't reopen one. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
 

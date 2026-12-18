@@ -150,7 +150,7 @@ test("a saved todo that fails the rules for a new one leaves the list when it lo
   assert.deepEqual(todos.list().map((x) => x.id), ["good"]);
   const ids = async () => JSON.parse(await readFile(path, "utf8")).map((x: Todo) => x.id);
   await todos.saved();
-  assert.equal((await ids()).length, 5, "loading never writes");
+  assert.equal((await ids()).length, fails.length + 1, "loading never writes");
   const added = todos.add({ text: "Answer: B", agentId: "s2" });
   await todos.saved();
   assert.deepEqual(await ids(), ["good", added?.id], "the next change rewrites the file without them");

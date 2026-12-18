@@ -39,7 +39,7 @@ export type Flag = { todo: string; rank: number; reason: string };
 // links it to a session, which makes it that session's flag; null means no session can take it, such as a
 // Jira field. kind: ask (a manager's ask), dialog (a session asked you something, see dialogtodos.ts), or
 // external (you wait on someone, named in waitingOn). detail is markdown with more about it. The list's
-// order is the array's order. createdAt, updatedAt, doneAt, and waitingOn.since are epoch ms.
+// order is the array's order, with waits on others (external) after your own. createdAt, updatedAt, doneAt, and waitingOn.since are epoch ms.
 export type TodoKind = "ask" | "dialog" | "external";
 export type WaitingOn = { who: string; since: number };
 // activeAt: when you last clicked it, or the next-todo key picked it, while it was open. One todo at most has it.

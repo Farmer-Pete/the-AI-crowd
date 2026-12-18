@@ -191,11 +191,18 @@ async function startOn(v: View, id: string, via: "todo" | "next", fromCmux = fal
   return `${t.text} · ${await jump(v, a.id, fromCmux)}`;
 }
 
-// POST /api/todos/next, the next-todo key: a cmux action with a shortcut runs it with curl, from anywhere in
-// cmux. It starts you on the next todo (nextTodo), the same as a click on it, and says the action where
-// you'll see it with the page hidden: a cmux notification on the session's tab, which replaces the one from
-// the last press. A page that's open shows it too. It never ticks anything.
+// POST /api/todos/next, the next-todo key: a macOS Shortcuts shortcut runs it with curl, from any app. It
+// starts you on the next todo (nextTodo), the same as a click on it, and says the action where you'll see
+// it with the page hidden: a cmux notification on the session's tab, which replaces the one from the last
+// press. A page that's open shows it too. It never ticks anything. Presses run one after another, so a
+// double tap can't leave two notifications or focus the sessions out of order.
 let nextNotice: string | null = null;
+let pressing: Promise<unknown> = Promise.resolve();
+function nextPress(): Promise<Reply> {
+  const run = pressing.then(nextUp);
+  pressing = run.catch(() => undefined);
+  return run;
+}
 async function nextUp(): Promise<Reply> {
   const n = nextTodo(todos.list());
   const said = n ? await startOn(LIVE, n.todo.id, "next") : "Nothing on your list. Carry on.";
@@ -426,7 +433,8 @@ async function spawn(req: IncomingMessage, url: URL, res: ServerResponse, answer
   res.on("close", () => { if (open) { open = false; clearTimeout(timer); cancel(); } });
 }
 
-// Every change to the to-do list goes through these two, so each lands in the events log with what made it.
+// Every change to the to-do list is logged here, with what made it. Creates and edits go through makeTodo
+// and changeTodoBy; startOn logs an activate itself.
 function logTodo(t: ListedTodo, op: "create" | "edit" | "tick" | "reopen" | "activate" | "delete", changed: string[], by: By, caller: Caller | null) {
   events.record({ type: "todo", op, todo: t.id, agent: t.agentId, text: t.text, changed, by, caller });
 }
@@ -492,8 +500,10 @@ function check(c: TodoChange, old: ListedTodo | undefined): Reply | undefined {
 
 // ---- what the server does on its own -------------------------------------------
 
-// After each look at the office: tick the dialog todos of sessions that stopped asking, push your first
-// prompt in a watched session, and make todos of asks that outlast the grace period. It reads the events
+// After each look at the office: tick the dialog todos of sessions that stopped asking, and the todo you
+// started on while one asked, unless it left instead of being answered. Tick the active todo when you type
+// in its session, push your first prompt in a watched session, and make todos of asks that outlast the
+// grace period. It reads the events
 // the look logged, so a restart picks up where it left off: the first look after one logs what changed
 // while the server was down. A todo change it makes looks again, so it never runs inside itself.
 let reacted = events.last();
@@ -506,11 +516,11 @@ function react(view: ViewAgent[]) {
     reacted = events.last();
     for (const e of fresh) {
       if (e.type === "dialog.close") {
-        // Its dialog todos, and the todo you started on while it asked.
+        // Its dialog todos, and the todo you started on while it asked, unless the session ended instead.
         const asked = e.at - e.ms;
         for (const t of todos.list()) {
           if (t.order === null || t.agentId !== e.agent) continue;
-          if (t.kind === "dialog" || (t.activeAt !== null && t.activeAt >= asked)) changeTodoBy(t.id, { done: true }, "auto:state-left", null);
+          if (t.kind === "dialog" || (e.to !== "ended" && t.activeAt !== null && t.activeAt >= asked)) changeTodoBy(t.id, { done: true }, "auto:state-left", null);
         }
       } else if (e.type === "human-turn") {
         pushTurn(e.agent, e.at, e.text);
@@ -553,8 +563,8 @@ async function push(reason: "dialog" | "turn", agent: string, todo: string | nul
 }
 
 // Your prompt in a session goes to the pushTo session when it's the first since that session became
-// watched: an open todo links to it, you clicked a todo for it, or the pushTo session waited on it, those
-// two in the last triggerHorizonH hours. Later prompts there go to the feed only, until the next of those.
+// watched: an open todo links to it, you started on a todo for it (a click or the next-todo key), or the
+// pushTo session waited on it, those two in the last triggerHorizonH hours. Later prompts there go to the feed only, until the next of those.
 // A push that failed doesn't count, so the next prompt there tries again.
 const pushingTurn = new Set<string>();
 function pushTurn(agent: string, at: number, text: string) {
@@ -729,7 +739,7 @@ const server = createServer(async (req, res) => {
       if (!localHost(req)) { res.writeHead(403).end(); return; }
       if (req.method === "GET" && !todo[1]) return sendJson(res, { status: 200, body: { now: Date.now(), todos: todos.list() } });
       const id = todo[1] === undefined ? undefined : decodeURIComponent(todo[1]);
-      if (id === "next" && req.method === "POST" && !req.headers.origin) return sendJson(res, await nextUp());
+      if (id === "next" && req.method === "POST" && !req.headers.origin) return sendJson(res, await nextPress());
       if (req.headers.origin || !(req.method === "POST" || (req.method === "DELETE" && id))) { res.writeHead(req.headers.origin ? 403 : 405).end(); return; }
       return sendJson(res, await changeTodo(req, id));
     }

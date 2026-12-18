@@ -947,10 +947,11 @@ addEventListener("keydown", (e) => {
   }
 });
 // A click on a list row jumps to that session. A click on an open todo starts you on it: it becomes the
-// active todo, and the server jumps to its session when it has one. Either ends any keyboard pick.
+// active todo, and the server jumps to its session when it has one. Either ends any keyboard pick. A click
+// in a todo's detail, or one that ends a text selection, does neither, so you can copy from it.
 document.addEventListener("click", (e) => {
   const hit = targetElement(e)?.closest<HTMLElement>("tr.row[data-id], li.todo[data-todo]");
-  if (!hit) return;
+  if (!hit || targetElement(e)?.closest(".detail") || !getSelection()?.isCollapsed) return;
   select(undefined);
   if (hit.dataset.todo) post(`/api/start/${encodeURIComponent(hit.dataset.todo)}${IN_CMUX ? "?from=cmux" : ""}`);
   else if (hit.dataset.id) jump(hit.dataset.id, "row");

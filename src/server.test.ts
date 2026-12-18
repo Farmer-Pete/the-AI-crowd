@@ -670,6 +670,38 @@ test("a click on a todo starts you on it, and your next prompt in its session ti
   await todoCall("DELETE", `/${other?.id}`);
 });
 
+const isDone = async (todo: string) => (await todoList()).find((t) => t.id === todo)?.done;
+test("the todo you started on while its session asked ticks when the ask is answered, not when the session ends", async () => {
+  const { id } = await freshSession("asker");
+  const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
+  const dialogs = (type: string, n: number) => until(`${type} ${n}`, async () => ((await eventsOf(`type=${type}&agent=${id}&after=${mark}`)).length === n ? true : undefined));
+  const startWhileAsking = async (question: string, text: string, n: number) => {
+    const t = (await todoCall("POST", "", { text, agentId: id })).body.todo;
+    await hook("PreToolUse", id, { tool_name: "AskUserQuestion", tool_input: { questions: [{ question }] } });
+    await dialogs("dialog.open", n);
+    assert.equal(await pagePost(`/api/start/${t?.id}?client=tab-4`), 200);
+    return t?.id ?? "";
+  };
+
+  const answered = await startWhileAsking("Which port?", "Answer: asker's port", 1);
+  await hook("PostToolUse", id, { tool_name: "AskUserQuestion" });
+  await dialogs("dialog.close", 1);
+  await until("the tick", async () => ((await isDone(answered)) ? true : undefined));
+
+  const left = await startWhileAsking("Which host?", "Answer: asker's host", 2);
+  // The session exits: out of the registry, and its SessionEnd hook.
+  for (const f of (await readdir(join(home, ".claude", "sessions"))).map((x) => join(home, ".claude", "sessions", x))) {
+    if ((await readFile(f, "utf8")).includes(id)) await rm(f);
+  }
+  await hook("SessionEnd", id);
+  await dialogs("dialog.close", 2);
+  const closed = (await eventsOf(`type=dialog.close&agent=${id}&after=${mark}`)).at(-1);
+  assert.equal(closed?.type === "dialog.close" && closed.to, "ended");
+  await pause(300);
+  assert.equal(await isDone(left), false, "a session that left didn't answer");
+  for (const t of [answered, left]) await todoCall("DELETE", `/${t}`);
+});
+
 test("the next-todo key walks your open todos, passes waits on others, and comes back to the one you skipped", async () => {
   for (const t of await todoList()) await todoCall("DELETE", `/${t.id}`);
   const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
@@ -702,6 +734,10 @@ test("the next-todo key walks your open todos, passes waits on others, and comes
   assert.deepEqual(sent.filter((n) => n[0] === "dismiss-notification").map((n) => n[2]), ["NOTE-0001", "NOTE-0003"], "each press takes back the last one");
   assert.deepEqual(await byOf(mark, one?.id ?? ""), ["create api", "activate hotkey", "activate hotkey"], "the key never ticks anything");
   assert.deepEqual((await eventsOf(`type=click&after=${mark}`)).map((e) => e.type === "click" && [e.via, e.agent]), [["next", "bystander"], ["next", "bystander"]]);
+
+  assert.deepEqual((await Promise.all([press(), press()])).toSorted(), ["1/2 Answer: docs-1's question", "2/2 Set: SEG-2 story points"], "a double tap moves on twice");
+  assert.deepEqual((await notes()).filter((n) => n[0] === "dismiss-notification").map((n) => n[2]).slice(2), ["NOTE-0005", "NOTE-0007"],
+    "and each press takes back the one before it, so one notification is left");
 
   await todoCall("POST", `/${one?.id}`, { done: true });
   assert.equal(await press(), "1/1 Set: SEG-2 story points", "after a tick the key starts at the top");

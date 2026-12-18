@@ -46,7 +46,7 @@ export type EventBody =
   // "visible" means the page was on screen, not that anyone read it.
   | { type: "view"; op: "connect" | "disconnect" | "visible" | "hidden" | "todos-open" | "todos-close"; client: string }
   // A click or key that jumps to a session: from a desk, a list row, a todo, the page's keyboard, the
-  // extinguisher, or the next-todo key, which works from anywhere in cmux.
+  // extinguisher, or the next-todo key, which works from any app.
   | { type: "click"; via: "desk" | "row" | "todo" | "key" | "fire" | "next"; agent: string | null; client: string }
   // The server told the pushTo session something through cmux: a new dialog todo, or your prompt in a
   // session it watches. agent is the session it's about. ok false: it couldn't, and error says why.
