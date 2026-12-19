@@ -205,10 +205,20 @@ A cmux action can't do it: a `command` action opens a new terminal tab on every 
 Set `pushTo` in `config.json` to a session's name, such as `"Manager"`, and the server tells that session three things through `cmux agent message`. cmux delivers it through the session's hooks, so it never reads as a prompt you typed:
 
 - A new `dialog` todo: who asks, for how long, and the todo.
-- Your first prompt in a watched session. A session is watched while an open todo links to it, and for `triggerHorizonH` (2) hours after you click a todo for it, the next-todo key goes to it, or the `pushTo` session waits on it. One push per such cause: your later prompts there go to the feed only.
-- Your to-do list is clear: the tick, delete or edit that took your last open todo off the list, with that todo and what took it off (its `by`, such as `[auto:human-turn]`), so the session can fill the list again or tell you it's clear. Waits on other people don't count as open, and the push says how many are left. It fires only on the change from some to none: an empty list at startup says nothing, and anything that puts one of your own todos back on the list arms it again. When the `pushTo` session made that change itself, it already knows, so there's no push.
+- A todo your prompt ticked (`auto:human-turn`): the prompt and the todo, so the session can check the prompt really did what the todo asks. A prompt that ticks nothing goes to the feed only, as do prompts in the `pushTo` session itself.
+- Your to-do list is clear: the tick, delete or edit that took your last open todo off the list, with that todo and what took it off (its `by`, such as `[auto:human-turn]`), so the session can fill the list again or tell you it's clear. Waits on other people don't count as open, and the push says how many are left. It fires only on the change from some to none: an empty list at startup says nothing, and anything that puts one of your own todos back on the list arms it again. When the `pushTo` session made that change itself, it already knows, so there's no push. When a prompt's tick clears the list, this is the one push, with the prompt.
 
-`pushTo` must name a running session: one that ended doesn't count. Each push is a `push` event, with `ok` and, when it failed, `error`. A turn push that failed doesn't count, so your next prompt there tries again. With `pushTo` empty, the default, the server pushes nothing.
+Every push names the todo that changed and the rule that changed it, such as `Ticked "Set: SEG-657 story points" (1f2e3d4c) by your prompt in its session [auto:human-turn].`, and ends with the open list as it stands after the change, so the session needn't fetch it:
+
+```text
+Open now: 2
+#1 Answer: The SEG-637 port has an upgrade cost… (03dd2b66) → Backports 3.3.5, active
+#2 Set: dev two (349b0233) no session
+Waiting on others: 1
+- Hear back: legal (5a6b7c8d) waiting on Legal
+```
+
+`pushTo` must name a running session: one that ended doesn't count. Each push is a `push` event, with `ok` and, when it failed, `error`. A failed push isn't sent again, but the feed shows it. With `pushTo` empty, the default, the server pushes nothing.
 
 **`GET /api/feed`** is what happened since you last asked, one line each in `summary`: todos, dialogs, spawns, sessions starting and ending, sessions found to be team work, messages stuck behind a dialog, pushes, and human prompts. Your prompts in one session fold into one item while each comes within `feedCollapseMin` (10) minutes of the one before, with `count`, the `first` and `last` in full, and every `uuid`. A manager's own prompts stay out. Pass the answer's `next` as `after` the next time. `more: true` means it stopped at 5000 events, so call again at once for the rest. `since`, in epoch milliseconds, starts from a time instead.
 
@@ -250,7 +260,7 @@ The server writes down what happens in the office, so you can later ask how long
 | `spawn` | A `POST /api/spawn` started, stopped at the folder-trust prompt, registered, or timed out. | `op`, `session`, `name`, `cwd`, `workspace`, `caller` |
 | `view` | A page connected or left, came into view or went out of it (such as the Dock shown or hidden), or opened or closed the to-do list. In view means on screen, not read. | `op`, `client` (one id per page load) |
 | `click` | A jump to a session: from the page `via` a `desk`, a list `row`, a `todo`, the keyboard (`key`), or the extinguisher (`fire`), or from the next-todo key (`next`). | `via`, `agent`, `client` |
-| `push` | The server told the `pushTo` session about a new dialog todo (`reason` `dialog`), a prompt in a watched session (`turn`), or your to-do list going clear (`clear`, with `agent` null when the last todo had no session). | `reason`, `agent`, `todo`, `to`, `ok`, `error` |
+| `push` | The server told the `pushTo` session about a new dialog todo (`reason` `dialog`), a todo your prompt ticked (`tick`), or your to-do list going clear (`clear`, with `agent` null when the last todo had no session). `turn`, a push of your first prompt in a watched session, is from before that push was dropped. | `reason`, `agent`, `todo`, `to`, `ok`, `error` |
 
 `caller` names the session that sent an API request: the server follows the request's connection to the process that made it, then up its parent processes to a Claude Code session. It's `null` when that fails, and `agent` is `null` for a program outside any session.
 

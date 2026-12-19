@@ -26,10 +26,9 @@ export const DEFAULTS: Settings = {
   pushTo: "",
   dialogGraceS: 20,
   feedCollapseMin: 10,
-  triggerHorizonH: 2,
   teamDirs: ["~/Code"],
 };
-const NUMBERS = new Set<keyof Settings>(["dialogGraceS", "feedCollapseMin", "triggerHorizonH"]);
+const NUMBERS = new Set<keyof Settings>(["dialogGraceS", "feedCollapseMin"]);
 
 export function loadSettings(): Settings {
   try {

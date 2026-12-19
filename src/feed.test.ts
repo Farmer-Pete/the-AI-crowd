@@ -38,6 +38,8 @@ test("other events get one line each, and ones the reader needs no word on are l
     { seq: 7, at, type: "session.scope", agent: "b", scope: "team-work", reason: "your first prompt names SEG-639" },
     { seq: 8, at, type: "session.scope", agent: "a", scope: "other", reason: "its folder isn't in a team repo" },
     { seq: 9, at, type: "push", reason: "clear", agent: null, todo: "t2", to: "Manager", ok: true, error: null },
+    { seq: 10, at, type: "push", reason: "tick", agent: "a", todo: "t3", to: "Manager", ok: true, error: null },
+    { seq: 11, at, type: "push", reason: "turn", agent: "a", todo: null, to: "Manager", ok: true, error: null },
   ], names, 600_000, () => false);
   assert.deepEqual(items.map((i) => i.summary), [
     "Backports asks to run: Bash gh pr merge 737",
@@ -46,5 +48,7 @@ test("other events get one line each, and ones the reader needs no word on are l
     `Told Manager about a new dialog todo in Backports, but couldn't: No running session matches pushTo "Manager".`,
     "code-c8 is team work: your first prompt names SEG-639",
     "Told Manager your to-do list is clear",
+    "Told Manager your prompt in Backports ticked a todo",
+    "Told Manager about a human prompt in Backports",
   ]);
 });
