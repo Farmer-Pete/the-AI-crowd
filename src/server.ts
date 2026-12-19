@@ -200,6 +200,14 @@ async function startOn(v: View, id: string, via: "todo" | "next", fromCmux = fal
   return `${t.text} · ${await jump(v, a.id, fromCmux)}`;
 }
 
+// A click on a done todo in the page puts it back on the list, about where it was. It doesn't start you on it.
+function reopen(v: View, id: string): string {
+  const t = v.todos(v.agents(), Date.now()).find((x) => x.id === id && x.done);
+  if (!t) return "That todo is open or gone.";
+  if (!v.demo) changeTodoBy(t.id, { done: false }, "page", null);
+  return `Back on your list: ${t.text}`;
+}
+
 // POST /api/todos/next, the next-todo key: a hotkey runs it from any app (see the README). It starts you
 // on the next todo (nextTodo), the same as a click on it, and says the action where you'll see it with the
 // page hidden: a cmux notification on the session's tab, which replaces the one from the last press. A page
@@ -812,6 +820,7 @@ const server = createServer(async (req, res) => {
       const client = clientOf(url);
       const via = url.searchParams.get("via");
       if (action === "start" && a) text = await startOn(v, a, "todo", fromCmux, client);
+      else if (action === "reopen" && a) text = reopen(v, a);
       else if (action === "jump" && a) {
         if (!v.demo) events.record({ type: "click", via: isVia(via) ? via : "desk", agent: a, client });
         text = await jump(v, a, fromCmux);

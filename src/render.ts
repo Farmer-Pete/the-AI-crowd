@@ -95,7 +95,7 @@ export function md(src: string): string {
 // then a Done group with the todos ticked in the last day, closed unless you open it.
 // A click on an open todo makes it the active one, and jumps to its session when it has one (the page
 // reads data-todo). An open todo with nowhere to jump says why: its session has ended, or it was made with
-// no session. A dialog todo is tagged, an external one names who you wait on and for how long.
+// no session. A click on a done todo reopens it (the page reads data-reopen). A dialog todo is tagged, an external one names who you wait on and for how long.
 // The header is a button that opens and closes the list. The page keeps that choice, and the Done group's,
 // on <body> (see office.ts), and the header always shows the open count, so a closed list hides nothing new.
 export function renderTodos(todos: ListedTodo[], view: ViewAgent[], now: number): string {
@@ -113,7 +113,7 @@ export function renderTodos(todos: ListedTodo[], view: ViewAgent[], now: number)
       t.kind === "external" && t.waitingOn ? `<span class="kind external">waiting on ${esc(t.waitingOn.who)} · ${ago(t.waitingOn.since, now)}</span>` : "";
     const isActive = t === active;
     const tip = t.detail && !isActive ? ` title="${esc(t.detail)}"` : "";
-    const click = !t.done && SAFE_ID.test(t.id) ? ` data-todo="${t.id}"` : "";
+    const click = SAFE_ID.test(t.id) ? ` data-${t.done ? "reopen" : "todo"}="${t.id}"` : "";
     const detail = isActive && t.detail ? `<div class="detail">${md(t.detail)}</div>` : "";
     const cls = `todo${t.done ? " done" : ""}${a ? " linked" : ""}${isActive ? " active" : ""}`;
     return `<li class="${cls}"${click}>${rank(t.order ?? "✓")}<span class="text"${tip}>${esc(t.text)}</span>${tag}${who}${detail}</li>`;

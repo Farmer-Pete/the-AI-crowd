@@ -59,7 +59,7 @@ test("sessions on the to-do list get a violet section and their #n, but not the 
 test("the to-do list shows open todos in order, a click starts you on one, and the ones done today fold into a Done group", () => {
   const view = [agent({ id: "s1", title: "Docs <rewrite>" })];
   const now = 48 * 3600_000;
-  const done = (text: string, doneAt: number | null) => todo({ id: text, text, done: true, order: null, doneAt });
+  const done = (text: string, doneAt: number | null) => todo({ id: text.replaceAll(" ", "-"), text, done: true, order: null, doneAt });
   const html = renderTodos([
     todo({ text: "Approve <b>prod</b>", agentId: "s1" }), todo({ id: "t2", order: 2, agentId: "left-long-ago" }), todo({ id: "t3", order: 3 }),
     done("Just now", now), done("Four minutes ago", now - 4 * 60_000), done("A day ago", now - 24 * 3600_000), done("No time", null),
@@ -70,7 +70,7 @@ test("the to-do list shows open todos in order, a click starts you on one, and t
     "a todo made with no session says so, unlike one whose session ended");
   assert.ok(html.includes(`<button type="button" class="done-toggle" data-act="toggle-done"><span class="chev">▾</span>DONE <span class="n">2</span><small>last: Just now · 0s ago</small></button>`),
     "the Done group's header counts them and names the latest");
-  assert.ok(html.includes(`<ol class="done-list"><li class="todo done"><span class="rank">✓</span><span class="text">Just now</span></li>`), "a done todo has nothing to click");
+  assert.ok(html.includes(`<ol class="done-list"><li class="todo done" data-reopen="Just-now"><span class="rank">✓</span><span class="text">Just now</span></li>`), "a click on a done todo reopens it");
   assert.ok(!html.includes("A day ago") && !html.includes("No time"), "a done todo leaves the page a day after its tick");
   assert.ok(html.includes(`<button type="button" class="todos-toggle" data-act="toggle-todos"><span class="chev">▾</span>YOUR TO-DO LIST<span class="open-count">3 open</span></button>`),
     "the header opens and closes the list, and shows the open count even when it's closed");

@@ -673,6 +673,19 @@ test("a click on a todo starts you on it, and your next prompt in its session ti
   await todoCall("DELETE", `/${other?.id}`);
 });
 
+test("a click on a done todo puts it back on the list, where it was", async () => {
+  const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
+  const first = (await todoCall("POST", "", { text: "Answer: reopen first", agentId: null })).body.todo;
+  const second = (await todoCall("POST", "", { text: "Answer: reopen second", agentId: null })).body.todo;
+  await todoCall("POST", `/${first?.id}`, { done: true });
+  assert.equal(await pagePost(`/api/reopen/${first?.id}`), 200);
+  const open = (await todoList()).filter((t) => t.order !== null).map((t) => t.text);
+  assert.ok(open.indexOf("Answer: reopen first") < open.indexOf("Answer: reopen second"), "back in its old place");
+  assert.equal(await pagePost(`/api/reopen/${first?.id}`), 200, "a click on one that's open again changes nothing");
+  assert.deepEqual(await byOf(mark, first?.id ?? ""), ["create api", "tick api", "reopen page"]);
+  for (const t of [first, second]) await todoCall("DELETE", `/${t?.id}`);
+});
+
 const isDone = async (todo: string) => (await todoList()).find((t) => t.id === todo)?.done;
 test("the todo you started on while its session asked ticks when the ask is answered, not when the session ends", async () => {
   const { id } = await freshSession("asker");

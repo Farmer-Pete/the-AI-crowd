@@ -116,7 +116,7 @@
   .todo .kind.dialog { color: #1a0f0d; background: var(--urgent); }
   .todo .kind.external { color: #9fd3c7; border: 1px solid #3d6b61; }
   .todo.linked { cursor: pointer; } .todo.linked:hover { background: #c77dff1f; } .todo.linked .for { color: #e2bdff; }
-  .todo[data-todo] { cursor: pointer; } .todo[data-todo]:hover { background: #c77dff14; }
+  .todo[data-todo], .todo[data-reopen] { cursor: pointer; } .todo[data-todo]:hover, .todo[data-reopen]:hover { background: #c77dff14; }
   .todo.done { color: var(--muted); } .todo.done .text { font-weight: 400; text-decoration: line-through; }
   .todo.done .rank { background: #3a3340; color: var(--muted); }
   /* The active todo, the one you're on: first, outlined, with its detail open under it. */
