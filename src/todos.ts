@@ -84,12 +84,22 @@ export function parseTodo(body: unknown, old?: Todo): TodoChange | { error: stri
   return out;
 }
 
-// Where the next-todo key goes: the open todo after the active one, in list order, round to the first after
-// the last. So a todo you skip stays open and comes back. A wait on someone else (external) isn't yours to
-// act on, so the key passes it by. With no active todo, it starts at the first.
-export function nextTodo(list: ListedTodo[]): { todo: ListedTodo; place: number; of: number } | undefined {
+// Where the next-todo key goes. here is the session you're in when you press it, or null when you're in
+// none (another app, or a terminal that isn't a session). In a session with an open todo, it's the todo
+// after that one. Anywhere else, it's back to the active todo. An active todo you can't be in, one with no
+// session or whose session ended (reachable says), is passed on from wherever you are: pressing the key
+// doesn't move you, so from its neighbour's session you'd get it again. The list goes round to the first
+// after the last, so a todo you skip stays open and comes back. A wait on someone else (external) isn't
+// yours to act on, so the key passes it by. With no active todo, it starts at the first.
+export function nextTodo(list: ListedTodo[], here: string | null = null, reachable: (agent: string) => boolean = () => false):
+  { todo: ListedTodo; place: number; of: number } | undefined {
   const mine = list.filter((t) => t.order !== null && t.kind !== "external");
-  const place = (mine.findIndex((t) => t.activeAt !== null) + 1) % mine.length;
+  const active = mine.findIndex((t) => t.activeAt !== null);
+  const on = mine[active];
+  const passOn = on !== undefined && !(on.agentId && reachable(on.agentId));
+  // A session with several todos counts as the active one's, when it has it.
+  const at = passOn ? active : here === null ? -1 : on?.agentId === here ? active : mine.findIndex((t) => t.agentId === here);
+  const place = at >= 0 ? (at + 1) % mine.length : Math.max(active, 0);
   const todo = mine[place];
   return todo && { todo, place: place + 1, of: mine.length };
 }

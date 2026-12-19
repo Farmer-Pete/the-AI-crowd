@@ -200,20 +200,29 @@ async function startOn(v: View, id: string, via: "todo" | "next", fromCmux = fal
   return `${t.text} · ${await jump(v, a.id, fromCmux)}`;
 }
 
-// POST /api/todos/next, the next-todo key: a macOS Shortcuts shortcut runs it with curl, from any app. It
-// starts you on the next todo (nextTodo), the same as a click on it, and says the action where you'll see
-// it with the page hidden: a cmux notification on the session's tab, which replaces the one from the last
-// press. A page that's open shows it too. It never ticks anything. Presses run one after another, so a
-// double tap can't leave two notifications or focus the sessions out of order.
+// POST /api/todos/next, the next-todo key: a hotkey runs it from any app (see the README). It starts you
+// on the next todo (nextTodo), the same as a click on it, and says the action where you'll see it with the
+// page hidden: a cmux notification on the session's tab, which replaces the one from the last press. A page
+// that's open shows it too. It never ticks anything. Presses run one after another, so a double tap can't
+// leave two notifications or focus the sessions out of order. app= is the bundle id of the app in front,
+// which the hotkey sends: in any app but cmux you're in no session.
 let nextNotice: string | null = null;
 let pressing: Promise<unknown> = Promise.resolve();
-function nextPress(): Promise<Reply> {
-  const run = pressing.then(nextUp);
+function nextPress(app: string | null): Promise<Reply> {
+  const run = pressing.then(() => nextUp(app));
   pressing = run.catch(() => undefined);
   return run;
 }
-async function nextUp(): Promise<Reply> {
-  const n = nextTodo(todos.list());
+const CMUX_APP = "com.cmuxterm.app";
+// The session whose terminal cmux has focused, read now: you may have switched since the last look.
+async function sessionInFront(app: string | null): Promise<string | null> {
+  if (app !== null && app !== CMUX_APP) return null;
+  const surface = (await readPanes()).find((p) => p.active)?.surface;
+  return (surface && store.view().find((a) => a.state !== "ended" && store.where(a.id)?.target?.surface === surface)?.id) || null;
+}
+async function nextUp(app: string | null): Promise<Reply> {
+  const live = new Set(store.view().filter((a) => a.state !== "ended").map((a) => a.id));
+  const n = nextTodo(todos.list(), await sessionInFront(app), (agent) => live.has(agent));
   const said = n ? await startOn(LIVE, n.todo.id, "next") : "Nothing on your list. Carry on.";
   const title = n ? `To do ${n.place} of ${n.of}` : "Your to-do list";
   const agent = n?.todo.agentId;
@@ -781,7 +790,7 @@ const server = createServer(async (req, res) => {
       if (!localHost(req)) { res.writeHead(403).end(); return; }
       if (req.method === "GET" && !todo[1]) return sendJson(res, { status: 200, body: { now: Date.now(), todos: todos.list() } });
       const id = todo[1] === undefined ? undefined : decodeURIComponent(todo[1]);
-      if (id === "next" && req.method === "POST" && !req.headers.origin) return sendJson(res, await nextPress());
+      if (id === "next" && req.method === "POST" && !req.headers.origin) return sendJson(res, await nextPress(url.searchParams.get("app")));
       if (req.headers.origin || !(req.method === "POST" || (req.method === "DELETE" && id))) { res.writeHead(req.headers.origin ? 403 : 405).end(); return; }
       return sendJson(res, await changeTodo(req, id));
     }

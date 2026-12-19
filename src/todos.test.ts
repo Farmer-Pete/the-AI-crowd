@@ -182,6 +182,32 @@ test("one todo is active at a time, a tick ends it, and the next-todo key goes r
   await cleanup(todos);
 });
 
+// Every session is live but sd's, which ended.
+const live = (agent: string) => agent !== "sd";
+test("the next-todo key goes on from the todo of the session you're in, and from anywhere else back to the active one", async () => {
+  const { open, cleanup, tick } = await setup();
+  const todos = open();
+  const a = todos.add({ text: "Answer: A", agentId: "sa" });
+  todos.add({ text: "Answer: B", agentId: "sb" });
+  todos.add({ text: "Set: C", agentId: null });
+  const d = todos.add({ text: "Answer: D", agentId: "sd" });
+  const next = (here: string | null) => nextTodo(todos.list(), here, live)?.todo.text;
+  const start = (id = "") => { todos.activate(id); tick(); };
+
+  assert.equal(next(null), "Answer: A", "nothing active: the first");
+  start(a?.id);
+  assert.equal(next("sa"), "Answer: B", "in the active todo's session: the next");
+  assert.equal(next(null), "Answer: A", "anywhere else: back to the active one");
+  assert.equal(next("elsewhere"), "Answer: A", "a session with no todo counts as anywhere else");
+  assert.equal(next("sb"), "Set: C", "in another todo's session: the one after it");
+  start(todos.list().find((t) => t.text === "Set: C")?.id);
+  assert.equal(next(null), "Answer: D", "a todo with no session can't be resumed, so the key moves on");
+  assert.equal(next("sb"), "Answer: D", "from anywhere: the key didn't move you, so B's session would give C again");
+  start(d?.id);
+  assert.equal(next(null), "Answer: A", "nor can one whose session ended; after the last comes the first");
+  await cleanup(todos);
+});
+
 test("a wait on someone else lists after your own todos, so #n reads top to bottom on the page", async () => {
   const { open, cleanup } = await setup();
   const todos = open();

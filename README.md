@@ -184,15 +184,21 @@ curl -s -X DELETE localhost:4747/api/todos/<todo id>
 
 #### The next-todo key
 
-`POST /api/todos/next` starts you on the next todo, the same as a click on it: the open todo after the active one, in list order. After the last it goes round to the first, so a todo you skip stays open and comes back. A wait on someone else (`external`) isn't yours to act on, so it's passed by. With no active todo, after a tick say, it starts at the top. It shows the action in a cmux notification on the session's tab, which replaces the one from the press before, and in the toast of any open page. It answers with the `todo`, its `place` and how many it goes round (`of`), and what it `said`. It never ticks anything.
+`POST /api/todos/next` starts you on the next todo, the same as a click on it. Which one depends on where you are when you press it:
 
-Bind it to a key with the macOS Shortcuts app, so it works from anywhere, in cmux or not:
+- In a session with an open todo: the todo after that one, in list order.
+- Anywhere else, such as another app or a session with no todo: back to the active todo, so you can wander off and return to it.
+- An active todo you can't be in, one with no session or whose session ended, is passed on from wherever you are. The key doesn't move you, so from the session before it you'd get it again.
 
-1. In Shortcuts, make a shortcut named "Next todo" with one "Run Shell Script" action: `curl -s -X POST http://localhost:4747/api/todos/next`.
-2. In its details, add a keyboard shortcut, such as ⌃⌥N.
-3. The first run asks you to allow scripts: Shortcuts, Settings, Advanced, Allow Running Scripts.
+After the last todo it goes round to the first, so a todo you skip stays open and comes back. A wait on someone else (`external`) isn't yours to act on, so it's passed by. With no active todo, after a tick say, it starts at the top. Pass `app=` with the bundle id of the app in front: in any app but cmux (`com.cmuxterm.app`) you're in no session. Without it, the terminal cmux has focused decides. It shows the action in a cmux notification on the session's tab, which replaces the one from the press before, and in the toast of any open page. It answers with the `todo`, its `place` and how many it goes round (`of`), and what it `said`. It never ticks anything.
 
-A cmux action can't do it: a `command` action opens a new terminal tab on every press, or types the command into the focused terminal.
+Bind it to a key with [Hammerspoon](https://www.hammerspoon.org/), so it works from any app and sends the app in front:
+
+1. `brew install --cask hammerspoon`, and open it once.
+2. Copy [`docs/hammerspoon/init.lua`](docs/hammerspoon/init.lua) to `~/.hammerspoon/init.lua`. It binds ⌃⌘J, starts Hammerspoon at login, and turns off its crash reports and update checks (update it with `brew upgrade --cask --greedy hammerspoon`).
+3. Restart Hammerspoon. The key needs no Accessibility permission.
+
+A cmux action can't do it: a `command` action opens a new terminal tab on every press, or types the command into the focused terminal. A macOS Shortcuts shortcut can run the same `curl -s -X POST http://localhost:4747/api/todos/next`, but it can't say which app is in front, and each press takes about a second to start.
 
 ### Told without asking: push and the feed
 

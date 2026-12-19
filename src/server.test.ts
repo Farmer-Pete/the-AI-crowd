@@ -53,7 +53,8 @@ setInterval(() => {}, 1e6);`;
 // workspace create, which runs the fake claude unless the name says never. It parses the command line the
 // way a shell would quote it. agent message writes what it's given to cmux-messages.jsonl (one with FAIL
 // in it fails instead), and agent inbox holds one message for SURF-DOCS, sent 30 s ago. notify and
-// dismiss-notification go to cmux-notes.jsonl, and notify answers with an id that counts up.
+// dismiss-notification go to cmux-notes.jsonl, and notify answers with an id that counts up. The surface in
+// cmux-focused, when there is one, is the terminal cmux has focused.
 const FAKE_CMUX = (node: string) => `#!${node}
 const args = process.argv.slice(2);
 if (args[0] === "agent" && args[1] === "message") {
@@ -79,6 +80,8 @@ const tree = { windows: [{ id: "WIN", workspaces: [{ id: "WS-1", ref: "workspace
 ] }] }, { id: "WS-3", ref: "workspace:3", title: "docs-1", panes: [{ surfaces: [
   { id: "SURF-DOCS", ref: "surface:4", type: "terminal", tty: "ttys997", title: "claude" },
 ] }] }] }] };
+const focused = process.env.HOME + "/cmux-focused";
+if (require("fs").existsSync(focused)) tree.active = { surface_id: require("fs").readFileSync(focused, "utf8") };
 if (args.includes("tree")) { process.stdout.write(JSON.stringify(tree)); process.exit(0); }
 if (args.includes("create")) {
   const command = args[args.indexOf("--command") + 1];
@@ -702,16 +705,20 @@ test("the todo you started on while its session asked ticks when the ask is answ
   for (const t of [answered, left]) await todoCall("DELETE", `/${t}`);
 });
 
-test("the next-todo key walks your open todos, passes waits on others, and comes back to the one you skipped", async () => {
+test("the next-todo key goes on from the session you're in, back to the active todo from anywhere else, and passes waits on others", async () => {
   for (const t of await todoList()) await todoCall("DELETE", `/${t.id}`);
   const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
   const one = (await todoCall("POST", "", { text: "Answer: docs-1's question", agentId: "bystander" })).body.todo;
   await todoCall("POST", "", { text: "Hear back: legal", agentId: null, kind: "external", waitingOn: { who: "Legal" } });
   await todoCall("POST", "", { text: "Set: SEG-2 story points", agentId: null });
   type Next = { todo: { text: string } | null; place: number; of: number; said: string };
-  const press = async () => {
+  // Where you are when you press it: another app, or cmux with a terminal focused.
+  const SAFARI = "com.apple.Safari";
+  const press = async (where = SAFARI) => {
+    if (where !== SAFARI) await writeFile(join(home, "cmux-focused"), where);
+    const app = where === SAFARI ? SAFARI : "com.cmuxterm.app";
     const r = await new Promise<Next>((resolve, reject) => {
-      request(base + "/api/todos/next", { method: "POST" }, (res) => {
+      request(`${base}/api/todos/next?app=${app}`, { method: "POST" }, (res) => {
         let body = "";
         res.on("data", (c: Buffer) => (body += c)).on("end", () => resolve(JSON.parse(body) as Next));
       }).on("error", reject).end();
@@ -720,25 +727,28 @@ test("the next-todo key walks your open todos, passes waits on others, and comes
     return `${r.place}/${r.of} ${action(r.said)}`;
   };
 
-  assert.deepEqual([await press(), await press(), await press()], [
+  assert.deepEqual([await press(), await press(), await press("SURF-DOCS"), await press("SURF-DOCS")], [
+    "1/2 Answer: docs-1's question",
     "1/2 Answer: docs-1's question",
     "2/2 Set: SEG-2 story points",
     "1/2 Answer: docs-1's question",
-  ], "the skipped todo stays open and comes round again; the wait on Legal isn't yours to act on");
+  ], "from another app: the first, then back to it; in its session: the next; a todo with no session is passed on from; the wait on Legal isn't yours to act on");
   const sent = await notes();
   assert.deepEqual(sent.filter((n) => n[0] === "notify").map((n) => [n[2], action(n[4]), n.includes("--surface") ? n[n.indexOf("--surface") + 1] : null]), [
+    ["To do 1 of 2", "Answer: docs-1's question", "SURF-DOCS"],
     ["To do 1 of 2", "Answer: docs-1's question", "SURF-DOCS"],
     ["To do 2 of 2", "Set: SEG-2 story points", null],
     ["To do 1 of 2", "Answer: docs-1's question", "SURF-DOCS"],
   ], "a notification on the session's tab says the action");
-  assert.deepEqual(sent.filter((n) => n[0] === "dismiss-notification").map((n) => n[2]), ["NOTE-0001", "NOTE-0003"], "each press takes back the last one");
-  assert.deepEqual(await byOf(mark, one?.id ?? ""), ["create api", "activate hotkey", "activate hotkey"], "the key never ticks anything");
-  assert.deepEqual((await eventsOf(`type=click&after=${mark}`)).map((e) => e.type === "click" && [e.via, e.agent]), [["next", "bystander"], ["next", "bystander"]]);
+  assert.deepEqual(sent.filter((n) => n[0] === "dismiss-notification").map((n) => n[2]), ["NOTE-0001", "NOTE-0003", "NOTE-0005"], "each press takes back the last one");
+  assert.deepEqual(await byOf(mark, one?.id ?? ""), ["create api", "activate hotkey", "activate hotkey", "activate hotkey"], "the key never ticks anything");
+  assert.equal((await eventsOf(`type=click&after=${mark}`)).filter((e) => e.type === "click" && e.via === "next" && e.agent === "bystander").length, 3);
 
-  assert.deepEqual((await Promise.all([press(), press()])).toSorted(), ["1/2 Answer: docs-1's question", "2/2 Set: SEG-2 story points"], "a double tap moves on twice");
-  assert.deepEqual((await notes()).filter((n) => n[0] === "dismiss-notification").map((n) => n[2]).slice(2), ["NOTE-0005", "NOTE-0007"],
+  assert.deepEqual((await Promise.all([press("SURF-DOCS"), press("SURF-DOCS")])).toSorted(), ["1/2 Answer: docs-1's question", "2/2 Set: SEG-2 story points"], "a double tap moves on twice");
+  assert.deepEqual((await notes()).filter((n) => n[0] === "dismiss-notification").map((n) => n[2]).slice(3), ["NOTE-0007", "NOTE-0009"],
     "and each press takes back the one before it, so one notification is left");
 
+  await rm(join(home, "cmux-focused"));
   await todoCall("POST", `/${one?.id}`, { done: true });
   assert.equal(await press(), "1/1 Set: SEG-2 story points", "after a tick the key starts at the top");
   for (const t of await todoList()) if (t.order !== null && t.kind !== "external") await todoCall("POST", `/${t.id}`, { done: true });
