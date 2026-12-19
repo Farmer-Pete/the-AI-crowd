@@ -688,7 +688,7 @@ test("a session with your todo that sits finished past the grace period goes to 
   await write({ type: "user", timestamp: at(0), toolUseResult: { isAsync: true, status: "async_launched", agentId: "h1", description: "Check the notes" }, message: { content: [{ type: "tool_result", tool_use_id: "t-h1" }] } });
   await turn("A helper checks the notes.");
   await until("waiting on the helper", async () => ((await getJson<{ agents: { id: string; state: string }[] }>("/api/agents")).body.agents.find((a) => a.id === id)?.state === "background" ? true : undefined));
-  await pause(1300);
+  await pause(3000);
   assert.equal((await sinceStart()).length, 2, "not while a helper is out");
   await write({ type: "queue-operation", operation: "enqueue", content: "<task-notification>\n<task-id>h1</task-id>\n<status>completed</status>\n</task-notification>" });
   const [, , helped] = await sent(3);
@@ -697,7 +697,7 @@ test("a session with your todo that sits finished past the grace period goes to 
   await turn("Quick one.");
   await pause(300);
   await hook("UserPromptSubmit", id);
-  await pause(1300);
+  await pause(3000);
   assert.equal((await sinceStart()).length, 3, "a turn you answer within the grace period says nothing");
 
   await todoCall("POST", `/${review?.id}`, { text: "Review: the FAIL notes" });

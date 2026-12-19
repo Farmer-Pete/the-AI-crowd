@@ -567,9 +567,9 @@ function check(c: TodoChange, old: ListedTodo | undefined): Reply | undefined {
 // After each look at the office: tick the dialog todos of sessions that stopped asking, ended included,
 // and the todo you started on while one asked, unless it ended instead of being answered. Tick the active
 // todo when you type in its session, make todos of asks that outlast the grace period, and tell the pushTo
-// session of each session with your todos that sat finished past it. It reads the events the look logged, so a restart
-// picks up where it left off: the first look after one logs what changed while the server was down. A todo
-// change it makes looks again, so it never runs inside itself.
+// session of each session with your todos that sat finished past it. It reads the events the look logged,
+// so a restart picks up where it left off: the first look after one logs what changed while the server was
+// down. A todo change it makes looks again, so it never runs inside itself.
 let reacted = events.last();
 // When each session last had an idle push, from the log at startup, so a restart doesn't push one again.
 const idled = new Map(events.query({ types: new Set(["push"]), limit: Infinity }).events.flatMap((e) => (e.type === "push" && e.reason === "idle" && e.agent ? [[e.agent, e.at] as const] : [])));
@@ -608,9 +608,9 @@ function react(view: ViewAgent[]) {
         `Added "${t.text}" (${t.id.slice(0, 8)}) by ${BY_WORDS["auto:dialog"]} [auto:dialog]. It ticks itself when the session stops asking.`);
     }
     // A session linked to one of your todos that sat finished past the grace period, once per finished turn.
-    // The grace lets a helper's result land, and a turn you answer at once says nothing. Only todos from
-    // before the turn ended count, unchanged since, so a todo the pushTo session adds, links or reopens for it
-    // on hearing of it says nothing.
+    // The grace lets a helper's result land, and a turn you answer at once says nothing. Only todos unchanged
+    // since the turn ended count, so a todo the pushTo session adds, links or reopens for it on hearing of it
+    // says nothing.
     const target = pushTarget()?.id;
     const mine = todos.list().filter((t) => t.order !== null && t.kind !== "external");
     for (const a of view) {
