@@ -582,8 +582,13 @@ test("an ask that outlasts the grace period becomes a todo, the manager hears of
   assert.equal(ticked.order, null);
   const by = (await eventsOf(`type=todo&after=${mark}`)).filter((e) => e.type === "todo" && e.todo === todo.id).map((e) => e.type === "todo" && e.by);
   assert.deepEqual(by, ["auto:dialog", "auto:state-left"]);
-  const pushed = await eventsOf(`type=push&after=${mark}`);
-  assert.deepEqual(pushed.map((e) => e.type === "push" && [e.reason, e.agent, e.todo, e.ok]), [["dialog", "bystander", todo.id, true]]);
+  const pushed = await until("the clear push", async () => {
+    const p = await eventsOf(`type=push&after=${mark}`);
+    return p.length === 2 ? p : undefined;
+  });
+  assert.deepEqual(pushed.map((e) => e.type === "push" && [e.reason, e.agent, e.todo, e.ok]), [["dialog", "bystander", todo.id, true], ["clear", "bystander", todo.id, true]],
+    "its tick left nothing open, so the manager hears the list is clear");
+  assert.equal((await pushes())[1]?.[4], `Your to-do list is clear. The last todo, "Answer: JSON or table?" (${todo.id.slice(0, 8)}), was ticked by its session no longer asking [auto:state-left].`);
 
   type Feed = { next: number; more: boolean; items: { type: string; summary: string; todo?: string }[] };
   const feed = (await getJson<Feed>(`/api/feed?after=${mark}`)).body;
@@ -591,6 +596,7 @@ test("an ask that outlasts the grace period becomes a todo, the manager hears of
     `New todo: "Answer: JSON or table?" (by auto:dialog)`,
     "Told Manager about a new dialog todo in docs-1",
     `Todo done: "Answer: JSON or table?" (by auto:state-left)`,
+    "Told Manager your to-do list is clear",
   ]);
   assert.ok(feed.items.some((i) => i.summary === "docs-1 asks: JSON or table?"));
   assert.equal(feed.more, false);
@@ -614,24 +620,26 @@ test("your first prompt in a session you clicked a todo for goes to the manager,
   const { id, type } = await freshSession("fresh");
   const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
   const turns = async (n: number) => ((await eventsOf(`type=human-turn&after=${mark}`)).length === n ? true : undefined);
+  const pushedBefore = (await pushes()).length;
+  const sinceStart = async () => (await pushes()).slice(pushedBefore);
 
   await type("u-before", "Not watched yet");
   await until("the first prompt", () => turns(1));
   await pause(300);
-  assert.equal((await pushes()).length, 1, "a session nobody watches: no push");
+  assert.equal((await sinceStart()).length, 0, "a session nobody watches: no push");
 
   assert.equal(await pagePost(`/api/jump/${id}?via=todo&client=tab-2`), 200);
   await type("u-0", "FAIL to reach the manager");
   const failed = await until("the failed push", async () => (await eventsOf(`type=push&after=${mark}`)).find((e) => e.type === "push" && !e.ok));
   assert.deepEqual(failed.type === "push" && [failed.reason, failed.error], ["turn", "cmux: no such surface"]);
   await type("u-1", "Yes, ship 753 now");
-  const sent = await until("the turn push", async () => ((await pushes()).length === 2 ? pushes() : undefined));
-  assert.match(sent[1]?.[4] ?? "", /^A human prompt in "fresh", which is watched: "Yes, ship 753 now"/);
+  const sent = await until("the turn push", async () => ((await sinceStart()).length === 1 ? sinceStart() : undefined));
+  assert.match(sent[0]?.[4] ?? "", /^A human prompt in "fresh", which is watched: "Yes, ship 753 now"/);
   await pause(2200);
   await type("u-2", "And tag it");
   await until("the fourth prompt", () => turns(4));
   await pause(300);
-  assert.equal((await pushes()).length, 2, "only the first prompt after the click that reached the manager is pushed");
+  assert.equal((await sinceStart()).length, 1, "only the first prompt after the click that reached the manager is pushed");
 
   type Feed = { items: { type: string; summary: string; turns?: { count: number; uuids: string[] } }[] };
   const folded = (await getJson<Feed>(`/api/feed?after=${mark}`)).body.items.filter((i) => i.type === "turns");
@@ -766,6 +774,35 @@ test("the next-todo key goes on from the session you're in, back to the active t
   assert.equal(await press(), "1/1 Set: SEG-2 story points", "after a tick the key starts at the top");
   for (const t of await todoList()) if (t.order !== null && t.kind !== "external") await todoCall("POST", `/${t.id}`, { done: true });
   assert.equal(await press(), "0/0 Nothing on your list. Carry on.");
+});
+
+test("when your last open todo goes, the manager hears the list is clear, once, and a reopen arms it again", async () => {
+  for (const t of await todoList()) await todoCall("DELETE", `/${t.id}`);
+  const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
+  const clears = async () => (await eventsOf(`type=push&after=${mark}`)).flatMap((e) => (e.type === "push" && e.reason === "clear" ? [[e.todo, e.agent, e.ok]] : []));
+  const pushedBefore = (await pushes()).length;
+  const first = (await todoCall("POST", "", { text: "Answer: clear first", agentId: null })).body.todo;
+  const second = (await todoCall("POST", "", { text: "Answer: clear second", agentId: "bystander" })).body.todo;
+  const wait = (await todoCall("POST", "", { text: "Hear back: legal on clear", agentId: null, kind: "external", waitingOn: { who: "Legal" } })).body.todo;
+
+  await todoCall("POST", `/${first?.id}`, { done: true });
+  await todoCall("DELETE", `/${second?.id}`);
+  await until("the clear push", async () => ((await clears()).length === 1 ? true : undefined));
+  assert.deepEqual(await clears(), [[second?.id, "bystander", true]], "a tick with one left says nothing; the delete that empties it does");
+  assert.match((await pushes())[pushedBefore]?.[4] ?? "",
+    new RegExp(`^Your to-do list is clear\\. The last todo, "Answer: clear second" \\(${second?.id.slice(0, 8)}\\), was deleted by .+ \\[api\\]\\. 1 wait on other people is still open\\.$`),
+    "it names the last todo and what took it off, and the waits on others don't count as open");
+
+  await todoCall("POST", `/${first?.id}`, { done: false });
+  await todoCall("POST", `/${first?.id}`, { done: true });
+  await until("the second clear push", async () => ((await clears()).length === 2 ? true : undefined));
+  await todoCall("DELETE", `/${wait?.id}`);
+  await todoCall("DELETE", `/${first?.id}`);
+  await pause(300);
+  assert.deepEqual((await clears()).map((c) => c[0]), [second?.id, first?.id], "a reopen arms it again; deleting a wait or a done todo from an empty list doesn't");
+  type Feed = { items: { type: string; summary: string }[] };
+  assert.deepEqual((await getJson<Feed>(`/api/feed?after=${mark}`)).body.items.filter((i) => i.type === "push").map((i) => i.summary),
+    ["Told Manager your to-do list is clear", "Told Manager your to-do list is clear"]);
 });
 
 type PromptsReply = { error?: string; name: string; more: boolean; prompts: { uuid: string; at: number; text: string }[] };

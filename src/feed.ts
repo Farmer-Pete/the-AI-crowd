@@ -36,7 +36,7 @@ function summary(e: CrowdEvent, name: string): string | null {
     case "session": return `${e.title} ${e.op === "start" ? `started in ${e.cwd}` : "ended"}`;
     case "session.scope": return e.scope === "team-work" ? `${name} is team work: ${e.reason}` : null;
     case "queue": return e.blocked ? `A message waits behind ${name}'s ${e.state} (${e.depth} queued)` : null;
-    case "push": return `Told ${e.to} about ${e.reason === "dialog" ? "a new dialog todo" : "a human prompt"} in ${name}${e.ok ? "" : `, but couldn't: ${e.error}`}`;
+    case "push": return `Told ${e.to} ${e.reason === "clear" ? "your to-do list is clear" : `about ${e.reason === "dialog" ? "a new dialog todo" : "a human prompt"} in ${name}`}${e.ok ? "" : `, but couldn't: ${e.error}`}`;
     default: return null;
   }
 }

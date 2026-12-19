@@ -503,10 +503,12 @@ function makeTodo(change: TodoChange, by: By, caller: Caller | null): ListedTodo
 }
 function changeTodoBy(id: string, change: TodoChange, by: By, caller: Caller | null): ListedTodo | undefined {
   const before = todos.get(id);
+  const open = ownOpen();
   const t = todos.update(id, change);
   if (!t || !before) return t;
   const op = change.done === true && !before.done ? "tick" : change.done === false && before.done ? "reopen" : "edit";
   logTodo(t, op, Object.keys(change), by, caller);
+  if (open && !ownOpen()) pushClear(t, op, by, caller);
   settle();
   broadcast();
   return t;
@@ -525,8 +527,10 @@ async function changeTodo(req: IncomingMessage, ref: string | undefined): Promis
   const caller = callerOf(req);
   let todo: ListedTodo | undefined;
   if (old && req.method === "DELETE") {
+    const open = ownOpen();
     todo = todos.remove(old.id);
     if (todo) logTodo(todo, "delete", [], "api", await caller);
+    if (todo && open && !ownOpen()) pushClear(todo, "delete", "api", await caller);
     settle();
     broadcast();
   } else {
@@ -609,13 +613,36 @@ function pushTarget(): Listed | undefined {
 
 // Tells the pushTo session something through cmux, which delivers it through that session's hooks, so it
 // never reads as a prompt you typed. Each push is logged, with what went wrong when it fails.
-async function push(reason: "dialog" | "turn", agent: string, todo: string | null, text: string) {
+async function push(reason: "dialog" | "turn" | "clear", agent: string | null, todo: string | null, text: string) {
   const to = settings.pushTo;
   if (!to) return;
   const target = pushTarget();
   const pane = target && store.where(target.id)?.target;
   const error = !target ? `No running session matches pushTo "${to}".` : !pane ? `${to} isn't in a cmux pane the server can find.` : await agentMessage(pane.surface, "The AI Crowd", text);
   events.record({ type: "push", reason, agent, todo, to, ok: !error, error });
+}
+
+// Your open todos, not counting waits on other people: those aren't yours to do.
+const ownOpen = () => todos.list().filter((t) => t.order !== null && t.kind !== "external").length;
+
+// What took a todo off the list, in words, with the rule in brackets for a reader that matches on it.
+const BY_WORDS: Record<By, string> = {
+  page: "a click in the page", api: "a program through the API", hotkey: "the next-todo key", "auto:spawn": "a spawn",
+  "auto:spawn-registered": "its spawned session starting", "auto:dialog": "an ask outlasting the grace period",
+  "auto:state-left": "its session no longer asking", "auto:human-turn": "your prompt in its session",
+};
+
+// When your last open todo goes (a tick, a delete, or an edit that makes it a wait on someone), the pushTo
+// session hears which it was and what took it off, so it can fill the list again or tell you it's clear.
+// Only the change from some to none counts: an empty list at startup says nothing, and a new todo or a
+// reopen arms it again. Not when the pushTo session made the change itself, since it knows.
+function pushClear(t: ListedTodo, op: "tick" | "delete" | "edit" | "reopen", by: By, caller: Caller | null) {
+  if (caller?.agent && caller.agent === pushTarget()?.id) return;
+  const who = by === "api" && caller?.name ? `${caller.name} through the API` : BY_WORDS[by];
+  const waits = todos.list().filter((x) => x.order !== null && x.kind === "external").length;
+  push("clear", t.agentId, t.id,
+    `Your to-do list is clear. The last todo, "${t.text}" (${t.id.slice(0, 8)}), was ${op === "tick" ? "ticked" : op === "delete" ? "deleted" : "changed"} by ${who} [${by}].` +
+    (waits ? ` ${waits === 1 ? "1 wait on other people is" : `${waits} waits on other people are`} still open.` : ""));
 }
 
 // Your prompt in a session goes to the pushTo session when it's the first since that session became
