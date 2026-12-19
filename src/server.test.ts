@@ -605,7 +605,7 @@ test("an ask that outlasts the grace period becomes a todo, the manager hears of
   assert.deepEqual((await getJson<Feed>(`/api/feed?after=${feed.next}`)).body.items, [], "next is the cursor");
 });
 
-// A fresh spawned session, so no earlier click or todo watches it. type() adds a prompt you typed to its
+// A fresh spawned session, so no earlier todo links to it. type() adds a prompt you typed to its
 // transcript, sent now unless sentAt says when; write() adds any record.
 async function freshSession(name: string, cwd = join(home, "work", name)) {
   await mkdir(cwd, { recursive: true });

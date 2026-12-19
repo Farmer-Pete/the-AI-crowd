@@ -566,9 +566,10 @@ function check(c: TodoChange, old: ListedTodo | undefined): Reply | undefined {
 
 // After each look at the office: tick the dialog todos of sessions that stopped asking, ended included,
 // and the todo you started on while one asked, unless it ended instead of being answered. Tick the active
-// todo when you type in its session, and push that tick, and make todos of asks that outlast the grace
-// period. It reads the events the look logged, so a restart picks up where it left
-// off: the first look after one logs what changed while the server was down. A todo change it makes looks again, so it never runs inside itself.
+// todo when you type in its session, and push that tick (as the clear push when it empties the list), and
+// make todos of asks that outlast the grace period. It reads the events the look logged, so a restart picks
+// up where it left off: the first look after one logs what changed while the server was down. A todo change
+// it makes looks again, so it never runs inside itself.
 let reacted = events.last();
 let reacting = false;
 function react(view: ViewAgent[]) {
@@ -596,7 +597,7 @@ function react(view: ViewAgent[]) {
         const said = `"${short(e.text.replace(/\s+/g, " "), 300)}"`;
         const ticked = changeTodoBy(t.id, { done: true }, "auto:human-turn", null, `The prompt that ticked it: ${said}`);
         if (ticked && ownOpen() && e.agent !== pushTarget()?.id) {
-          push("tick", e.agent, ticked.id, `Your prompt in "${nameOf(e.agent)}" ticked a todo: ${said}\n${changeLine(ticked, "ticked", "auto:human-turn", null)}`);
+          push("tick", e.agent, ticked.id, `Your prompt in "${view.find((a) => a.id === e.agent)?.title ?? e.agent.slice(0, 8)}" ticked a todo: ${said}\n${changeLine(ticked, "Ticked", "auto:human-turn")}`);
         }
       }
     }
@@ -607,7 +608,7 @@ function react(view: ViewAgent[]) {
       if (!t) continue;
       push("dialog", agent.id, t.id,
         `"${agent.title}" has been asking for ${took(Date.now() - dialog.at)}: ${short(dialog.ask.replace(/\s+/g, " "), 300)}\n` +
-        `${changeLine(t, "added", "auto:dialog", null)} It ticks itself when the session stops asking.`);
+        `${changeLine(t, "Added", "auto:dialog")} It ticks itself when the session stops asking.`);
     }
   } finally {
     reacting = false;
@@ -637,9 +638,6 @@ async function push(reason: "dialog" | "tick" | "clear", agent: string | null, t
 // Your open todos, not counting waits on other people: those aren't yours to do.
 const ownOpen = () => todos.list().filter((t) => t.order !== null && t.kind !== "external").length;
 
-// A session's name for a push, or its id when it's gone.
-const nameOf = (agent: string) => store.view().find((a) => a.id === agent)?.title ?? agent.slice(0, 8);
-
 // One todo in a push's open list: its place, text and id, then its session, or who you wait on.
 function openLine(t: ListedTodo): string {
   const a = t.agentId ? store.view().find((x) => x.id === t.agentId && x.state !== "ended") : undefined;
@@ -657,12 +655,11 @@ function openList(): string {
 }
 
 // The todo a push is about and the rule that changed it: "Ticked "<text>" (<id>) by <words> [<rule>]."
-function changeLine(t: ListedTodo, verb: string, by: By, caller: Caller | null): string {
-  return `${verb[0]?.toUpperCase()}${verb.slice(1)} "${t.text}" (${t.id.slice(0, 8)}) by ${whoDid(by, caller)} [${by}].`;
+function changeLine(t: ListedTodo, verb: "Ticked" | "Added", by: By): string {
+  return `${verb} "${t.text}" (${t.id.slice(0, 8)}) by ${BY_WORDS[by]} [${by}].`;
 }
-const whoDid = (by: By, caller: Caller | null) => (by === "api" && caller?.name ? `${caller.name} through the API` : BY_WORDS[by]);
 
-// What took a todo off the list, in words, with the rule in brackets for a reader that matches on it.
+// What changed a todo, in words, with the rule in brackets for a reader that matches on it.
 const BY_WORDS: Record<By, string> = {
   page: "a click in the page", api: "a program through the API", hotkey: "the next-todo key", "auto:spawn": "a spawn",
   "auto:spawn-registered": "its spawned session starting", "auto:dialog": "an ask outlasting the grace period",
@@ -678,7 +675,7 @@ function pushClear(t: ListedTodo, op: "tick" | "delete" | "edit" | "reopen", by:
   if (caller?.agent && caller.agent === pushTarget()?.id) return;
   const waits = todos.list().filter((x) => x.order !== null && x.kind === "external").length;
   push("clear", t.agentId, t.id,
-    `Your to-do list is clear. The last todo, "${t.text}" (${t.id.slice(0, 8)}), was ${op === "tick" ? "ticked" : op === "delete" ? "deleted" : "changed"} by ${whoDid(by, caller)} [${by}].` +
+    `Your to-do list is clear. The last todo, "${t.text}" (${t.id.slice(0, 8)}), was ${op === "tick" ? "ticked" : op === "delete" ? "deleted" : "changed"} by ${by === "api" && caller?.name ? `${caller.name} through the API` : BY_WORDS[by]} [${by}].` +
     (waits ? ` ${waits === 1 ? "1 wait on other people is" : `${waits} waits on other people are`} still open.` : "") + (note && `\n${note}`));
 }
 
