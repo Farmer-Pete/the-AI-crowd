@@ -804,9 +804,13 @@ test("when your last open todo goes, the manager hears the list is clear, once, 
 
   const both = await Promise.all(["Answer: clear third", "Answer: clear fourth"].map(async (text) => (await todoCall("POST", "", { text, agentId: null })).body.todo));
   await Promise.all(both.map((t) => todoCall("DELETE", `/${t?.id}`)));
-  await until("the third clear push", async () => ((await clears()).length === 3 ? true : undefined));
+  await until("the third clear push", async () => ((await clears()).length >= 3 ? true : undefined));
   await pause(300);
   assert.equal((await clears()).length, 3, "two deletes at once that empty the list push once");
+
+  const last = (await todoCall("POST", "", { text: "Answer: clear twice", agentId: null })).body.todo;
+  assert.deepEqual((await Promise.all([0, 1].map(() => todoCall("DELETE", `/${last?.id}`)))).map((r) => r.status).toSorted(), [200, 404],
+    "of two deletes of one todo at once, the second finds it gone");
 });
 
 type PromptsReply = { error?: string; name: string; more: boolean; prompts: { uuid: string; at: number; text: string }[] };

@@ -518,22 +518,22 @@ function changeTodoBy(id: string, change: TodoChange, by: By, caller: Caller | n
 // and DELETE /api/todos/<id> removes one. Each answers with the todo. GET /api/todos lists them.
 // It answers once the change is on disk.
 async function changeTodo(req: IncomingMessage, ref: string | undefined): Promise<Reply> {
+  // Who asked, before anything else: a delete then runs from its lookup to the open counts before and
+  // after it with nothing awaited, so two at once can't both see the list go clear, and the second
+  // delete of one todo gets a 404.
+  const caller = await callerOf(req);
   let old: ListedTodo | undefined;
   if (ref !== undefined) {
     const f = findTodo(ref);
     if (!("found" in f)) return notFound(f);
     old = f.found;
   }
-  const caller = callerOf(req);
   let todo: ListedTodo | undefined;
   if (old && req.method === "DELETE") {
-    // The caller first: nothing may await between the two counts, or a change that lands in between
-    // makes two requests each see the list go clear.
-    const who = await caller;
     const open = ownOpen();
     todo = todos.remove(old.id);
-    if (todo) logTodo(todo, "delete", [], "api", who);
-    if (todo && open && !ownOpen()) pushClear(todo, "delete", "api", who);
+    if (todo) logTodo(todo, "delete", [], "api", caller);
+    if (todo && open && !ownOpen()) pushClear(todo, "delete", "api", caller);
     settle();
     broadcast();
   } else {
@@ -543,7 +543,7 @@ async function changeTodo(req: IncomingMessage, ref: string | undefined): Promis
     if ("error" in change) return bad(400, change.error);
     const problem = check(change, old);
     if (problem) return problem;
-    todo = old ? changeTodoBy(old.id, change, "api", await caller) : makeTodo(change, "api", await caller);
+    todo = old ? changeTodoBy(old.id, change, "api", caller) : makeTodo(change, "api", caller);
   }
   await todos.saved();
   return { status: old ? 200 : 201, body: { todo } };
@@ -638,7 +638,8 @@ const BY_WORDS: Record<By, string> = {
 // When your last open todo goes (a tick, a delete, or an edit that makes it a wait on someone), the pushTo
 // session hears which it was and what took it off, so it can fill the list again or tell you it's clear.
 // Only the change from some to none counts: an empty list at startup says nothing, and anything that puts
-// one of your own todos back on the list arms it again. Not when the pushTo session made the change itself, since it knows.
+// one of your own todos back on the list arms it again. Not when the pushTo session made the change
+// itself, since it knows.
 function pushClear(t: ListedTodo, op: "tick" | "delete" | "edit" | "reopen", by: By, caller: Caller | null) {
   if (caller?.agent && caller.agent === pushTarget()?.id) return;
   const who = by === "api" && caller?.name ? `${caller.name} through the API` : BY_WORDS[by];
