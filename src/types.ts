@@ -75,10 +75,11 @@ export type PageSettings = {
 
 // Everything in config.json: the page's toggles, and the rest, edited by hand (see config.ts).
 export type Settings = PageSettings & {
-  // pushTo: the session the server tells about new dialog todos, todos your prompts tick, and your list going
-  // clear, by name or id. Empty: tell no one.
+  // pushTo: the session the server tells about new dialog todos, sessions with your todos that finished
+  // their turn, and your list going clear, by name or id. Empty: tell no one.
   pushTo: string;
   // How long a session asks before its ask becomes a todo. Asks you answer in time never reach the list.
+  // Also how long a session with your todo sits finished before the pushTo session hears of it.
   dialogGraceS: number;
   // GET /api/feed folds your prompts in one session into one item while each comes within this many
   // minutes of the one before.

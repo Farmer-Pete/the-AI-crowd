@@ -647,7 +647,6 @@ test("a prompt that ticks a todo goes to the feed only, unless its tick clears t
 });
 
 const idOf = (t?: { id: string }) => t?.id.slice(0, 8);
-const now = () => new Date().toISOString();
 
 test("a session with your todo that sits finished past the grace period goes to the manager once a turn, with its reply and what still runs there", async () => {
   const { id, write } = await freshSession("idler");
@@ -655,12 +654,14 @@ test("a session with your todo that sits finished past the grace period goes to 
   const pushedBefore = (await pushes()).length;
   const sinceStart = async () => (await pushes()).slice(pushedBefore);
   const sent = (n: number) => until(`push ${n}`, async () => ((await sinceStart()).length === n ? sinceStart() : undefined));
-  const review = (await todoCall("POST", "", { text: "Review: the 753 notes", agentId: id })).body.todo;
+  const review = (await todoCall("POST", "", { text: "Review: the 753 notes", agentId: null })).body.todo;
   const other = (await todoCall("POST", "", { text: "Set: SEG-754 story points", agentId: null })).body.todo;
   const turn = (reply: string) => hook("UserPromptSubmit", id).then(() => hook("Stop", id, { last_assistant_message: reply }));
 
-  await pause(1300);
-  assert.deepEqual(await sinceStart(), [], "it finished before the todo was added: a todo added for it says nothing");
+  await turn("Looked around.");
+  await todoCall("POST", `/${review?.id}`, { agentId: id });
+  await pause(3000); // longer than the 2 s registry poll, so a look ran
+  assert.deepEqual(await sinceStart(), [], "a todo linked after the turn ended says nothing, though it was made before");
 
   await turn("Wrote the 753 notes.\n\nThey cover the port and the upgrade.\n\n**Needed from you:** read them and say ship or hold.");
   const [first] = await sent(1);
@@ -668,7 +669,7 @@ test("a session with your todo that sits finished past the grace period goes to 
     `Needed from you: read them and say ship or hold.\n` +
     `Its todo: #1 Review: the 753 notes (${idOf(review)})\n\n` +
     `Open now: 2\n#1 Review: the 753 notes (${idOf(review)}) → idler\n#2 Set: SEG-754 story points (${idOf(other)}) no session`);
-  await pause(1300);
+  await pause(3000);
   assert.equal((await sinceStart()).length, 1, "once a turn");
 
   // A turn that ends with a background shell: the shell may be a server, so it's idle, and the push names it.
@@ -676,7 +677,7 @@ test("a session with your todo that sits finished past the grace period goes to 
   const entry = JSON.parse(await readFile(reg, "utf8")) as { sessionId: string };
   assert.equal(entry.sessionId, id);
   await write({ type: "assistant", message: { content: [{ type: "tool_use", id: "t-b1", name: "Bash", input: { command: "x", description: "Watch CI for 753", run_in_background: true } }] } });
-  await write({ type: "user", timestamp: now(), toolUseResult: { stdout: "", stderr: "", backgroundTaskId: "b1" }, message: { content: [{ type: "tool_result", tool_use_id: "t-b1" }] } });
+  await write({ type: "user", timestamp: at(0), toolUseResult: { stdout: "", stderr: "", backgroundTaskId: "b1" }, message: { content: [{ type: "tool_result", tool_use_id: "t-b1" }] } });
   await writeFile(reg, line({ ...entry, status: "shell", statusUpdatedAt: Date.now() }));
   await turn("CI is running.");
   const [, shell] = await sent(2);
@@ -684,7 +685,7 @@ test("a session with your todo that sits finished past the grace period goes to 
   await writeFile(reg, line({ ...entry, status: "idle", statusUpdatedAt: Date.now() }));
 
   // A turn that ends with a helper still out waits on the helper, then pushes when it's back.
-  await write({ type: "user", timestamp: now(), toolUseResult: { isAsync: true, status: "async_launched", agentId: "h1", description: "Check the notes" }, message: { content: [{ type: "tool_result", tool_use_id: "t-h1" }] } });
+  await write({ type: "user", timestamp: at(0), toolUseResult: { isAsync: true, status: "async_launched", agentId: "h1", description: "Check the notes" }, message: { content: [{ type: "tool_result", tool_use_id: "t-h1" }] } });
   await turn("A helper checks the notes.");
   await until("waiting on the helper", async () => ((await getJson<{ agents: { id: string; state: string }[] }>("/api/agents")).body.agents.find((a) => a.id === id)?.state === "background" ? true : undefined));
   await pause(1300);

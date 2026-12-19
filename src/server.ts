@@ -566,8 +566,8 @@ function check(c: TodoChange, old: ListedTodo | undefined): Reply | undefined {
 
 // After each look at the office: tick the dialog todos of sessions that stopped asking, ended included,
 // and the todo you started on while one asked, unless it ended instead of being answered. Tick the active
-// todo when you type in its session, make todos of asks that outlast the grace period, and push the
-// sessions with your todos that sat finished past it. It reads the events the look logged, so a restart
+// todo when you type in its session, make todos of asks that outlast the grace period, and tell the pushTo
+// session of each session with your todos that sat finished past it. It reads the events the look logged, so a restart
 // picks up where it left off: the first look after one logs what changed while the server was down. A todo
 // change it makes looks again, so it never runs inside itself.
 let reacted = events.last();
@@ -595,8 +595,7 @@ function react(view: ViewAgent[]) {
         const typed = e.typedAt ?? e.at;
         const t = todos.list().find((x) => x.order !== null && x.activeAt !== null && x.agentId === e.agent && x.kind !== "external");
         if (!t || t.activeAt === null || t.activeAt >= typed) continue;
-        const said = `"${short(e.text.replace(/\s+/g, " "), 300)}"`;
-        changeTodoBy(t.id, { done: true }, "auto:human-turn", null, `The prompt that ticked it: ${said}`);
+        changeTodoBy(t.id, { done: true }, "auto:human-turn", null, `The prompt that ticked it: "${short(e.text.replace(/\s+/g, " "), 300)}"`);
       }
     }
     const madeSince = (agent: string, at: number) =>
@@ -610,11 +609,14 @@ function react(view: ViewAgent[]) {
     }
     // A session linked to one of your todos that sat finished past the grace period, once per finished turn.
     // The grace lets a helper's result land, and a turn you answer at once says nothing. Only todos from
-    // before the turn ended count, so a todo the pushTo session adds for it on hearing of it says nothing.
+    // before the turn ended count, unchanged since, so a todo the pushTo session adds, links or reopens for it
+    // on hearing of it says nothing.
+    const target = pushTarget()?.id;
+    const mine = todos.list().filter((t) => t.order !== null && t.kind !== "external");
     for (const a of view) {
-      if (a.state !== "review" || a.manager || a.id === pushTarget()?.id || Date.now() - a.since < settings.dialogGraceS * 1000) continue;
-      const linked = todos.list().filter((t) => t.order !== null && t.kind !== "external" && t.agentId === a.id && t.createdAt <= a.since);
-      if (!linked.length || (idled.get(a.id) ?? 0) >= a.since) continue;
+      if (a.state !== "review" || a.manager || a.id === target || (idled.get(a.id) ?? 0) >= a.since || Date.now() - a.since < settings.dialogGraceS * 1000) continue;
+      const linked = mine.filter((t) => t.agentId === a.id && t.updatedAt <= a.since);
+      if (!linked.length) continue;
       idled.set(a.id, Date.now());
       push("idle", a.id, linked[0]?.id ?? null, idleText(a, linked));
     }
@@ -631,8 +633,8 @@ function pushTarget(): Listed | undefined {
 }
 
 // Tells the pushTo session something through cmux, which delivers it through that session's hooks, so it
-// never reads as a prompt you typed. Every push ends with the open list as it stands after the change, so
-// the session needn't fetch it. Each push is logged, with what went wrong when it fails.
+// never reads as a prompt you typed. Every push ends with the open list as it stands, so the session needn't
+// fetch it. Each push is logged, with what went wrong when it fails.
 async function push(reason: "dialog" | "idle" | "clear", agent: string | null, todo: string | null, text: string) {
   const to = settings.pushTo;
   if (!to) return;
@@ -662,10 +664,10 @@ function openList(): string {
   return [`Open now: ${mine.length || "none"}`, ...mine.map(openLine), ...(waits.length ? [`Waiting on others: ${waits.length}`, ...waits.map(openLine)] : [])].join("\n");
 }
 
-// An idle push: the session's name and the first line of its reply, the "Needed from you:" line when it has
-// one, the shells still running there, which it may wait on, and its todos.
+// An idle push: the session's name and the first line of its reply, the last "Needed from you:" line when it
+// has one, the shells still running there, which it may wait on, and its todos.
 function idleText(a: ViewAgent, linked: ListedTodo[]): string {
-  const needed = /^[\s>*_-]*needed from you[*_\s]*:[*_\s]*(.+)$/im.exec(store.where(a.id)?.reply ?? "")?.[1]?.replace(/[*_\s]+$/, "");
+  const needed = [...(store.where(a.id)?.reply ?? "").matchAll(/^[\s>#*_-]*needed from you[*_ \t]*:[*_ \t]*(.*?)[*_ \t]*$/gim)].map((m) => m[1]).findLast(Boolean);
   return [
     `"${a.title}" finished its turn [idle]: "${a.detail}"`,
     ...(needed ? [`Needed from you: ${short(needed, 300)}`] : []),
