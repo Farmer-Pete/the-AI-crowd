@@ -141,7 +141,7 @@ A click on an open todo starts you on it: it becomes the active todo, the only o
 - you type a prompt in its session after you started on it (`auto:human-turn`), or
 - its session was asking you something when you started on it, and stops asking (`auto:state-left`). A session that ends while it asks hasn't been answered, so the todo you started on stays open. A `dialog` todo is the exception: it closes when its session stops asking, ending included, since the ask is gone.
 
-A tick you didn't mean shows in the DONE group, and `"done": false` through the API reopens it. The page can't reopen one. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
+A tick you didn't mean shows in the DONE group, and a click on it there, or `"done": false` through the API, reopens it. Each ask is one todo, so the page shows its text once. The list is saved to `~/.config/the-ai-crowd/todos.json` after every change, so it survives a restart. A request that carries an `Origin` header gets `403`, so a web page can't change it.
 
 A todo has:
 
@@ -206,7 +206,7 @@ Set `pushTo` in `config.json` to a session's name, such as `"Manager"`, and the 
 
 - A new `dialog` todo: who asks, for how long, and the todo.
 - Your first prompt in a watched session. A session is watched while an open todo links to it, and for `triggerHorizonH` (2) hours after you click a todo for it, the next-todo key goes to it, or the `pushTo` session waits on it. One push per such cause: your later prompts there go to the feed only.
-- Your to-do list is clear: the tick, delete or edit that took your last open todo off the list, with that todo and what took it off (its `by`, such as `[auto:human-turn]`), so the session can fill the list again or tell you it's clear. Waits on other people don't count as open, and the push says how many are left. It fires only on the change from some to none: an empty list at startup says nothing, and a new todo or a reopen arms it again. When the `pushTo` session made that change itself, it already knows, so there's no push.
+- Your to-do list is clear: the tick, delete or edit that took your last open todo off the list, with that todo and what took it off (its `by`, such as `[auto:human-turn]`), so the session can fill the list again or tell you it's clear. Waits on other people don't count as open, and the push says how many are left. It fires only on the change from some to none: an empty list at startup says nothing, and anything that puts one of your own todos back on the list arms it again. When the `pushTo` session made that change itself, it already knows, so there's no push.
 
 `pushTo` must name a running session: one that ended doesn't count. Each push is a `push` event, with `ok` and, when it failed, `error`. A turn push that failed doesn't count, so your next prompt there tries again. With `pushTo` empty, the default, the server pushes nothing.
 

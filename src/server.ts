@@ -527,10 +527,13 @@ async function changeTodo(req: IncomingMessage, ref: string | undefined): Promis
   const caller = callerOf(req);
   let todo: ListedTodo | undefined;
   if (old && req.method === "DELETE") {
+    // The caller first: nothing may await between the two counts, or a change that lands in between
+    // makes two requests each see the list go clear.
+    const who = await caller;
     const open = ownOpen();
     todo = todos.remove(old.id);
-    if (todo) logTodo(todo, "delete", [], "api", await caller);
-    if (todo && open && !ownOpen()) pushClear(todo, "delete", "api", await caller);
+    if (todo) logTodo(todo, "delete", [], "api", who);
+    if (todo && open && !ownOpen()) pushClear(todo, "delete", "api", who);
     settle();
     broadcast();
   } else {
@@ -634,8 +637,8 @@ const BY_WORDS: Record<By, string> = {
 
 // When your last open todo goes (a tick, a delete, or an edit that makes it a wait on someone), the pushTo
 // session hears which it was and what took it off, so it can fill the list again or tell you it's clear.
-// Only the change from some to none counts: an empty list at startup says nothing, and a new todo or a
-// reopen arms it again. Not when the pushTo session made the change itself, since it knows.
+// Only the change from some to none counts: an empty list at startup says nothing, and anything that puts
+// one of your own todos back on the list arms it again. Not when the pushTo session made the change itself, since it knows.
 function pushClear(t: ListedTodo, op: "tick" | "delete" | "edit" | "reopen", by: By, caller: Caller | null) {
   if (caller?.agent && caller.agent === pushTarget()?.id) return;
   const who = by === "api" && caller?.name ? `${caller.name} through the API` : BY_WORDS[by];

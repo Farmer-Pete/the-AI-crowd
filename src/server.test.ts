@@ -799,10 +799,14 @@ test("when your last open todo goes, the manager hears the list is clear, once, 
   await todoCall("DELETE", `/${wait?.id}`);
   await todoCall("DELETE", `/${first?.id}`);
   await pause(300);
-  assert.deepEqual((await clears()).map((c) => c[0]), [second?.id, first?.id], "a reopen arms it again; deleting a wait or a done todo from an empty list doesn't");
-  type Feed = { items: { type: string; summary: string }[] };
-  assert.deepEqual((await getJson<Feed>(`/api/feed?after=${mark}`)).body.items.filter((i) => i.type === "push").map((i) => i.summary),
-    ["Told Manager your to-do list is clear", "Told Manager your to-do list is clear"]);
+  assert.deepEqual((await clears())[1], [first?.id, null, true], "a reopen arms it again, and a todo with no session has none on the push");
+  assert.equal((await clears()).length, 2, "deleting a wait or a done todo from an empty list says nothing");
+
+  const both = await Promise.all(["Answer: clear third", "Answer: clear fourth"].map(async (text) => (await todoCall("POST", "", { text, agentId: null })).body.todo));
+  await Promise.all(both.map((t) => todoCall("DELETE", `/${t?.id}`)));
+  await until("the third clear push", async () => ((await clears()).length === 3 ? true : undefined));
+  await pause(300);
+  assert.equal((await clears()).length, 3, "two deletes at once that empty the list push once");
 });
 
 type PromptsReply = { error?: string; name: string; more: boolean; prompts: { uuid: string; at: number; text: string }[] };
