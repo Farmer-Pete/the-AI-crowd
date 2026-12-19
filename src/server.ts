@@ -566,11 +566,13 @@ function check(c: TodoChange, old: ListedTodo | undefined): Reply | undefined {
 
 // After each look at the office: tick the dialog todos of sessions that stopped asking, ended included,
 // and the todo you started on while one asked, unless it ended instead of being answered. Tick the active
-// todo when you type in its session, and push that tick (as the clear push when it empties the list), and
-// make todos of asks that outlast the grace period. It reads the events the look logged, so a restart picks
-// up where it left off: the first look after one logs what changed while the server was down. A todo change
-// it makes looks again, so it never runs inside itself.
+// todo when you type in its session, make todos of asks that outlast the grace period, and push the
+// sessions with your todos that sat finished past it. It reads the events the look logged, so a restart
+// picks up where it left off: the first look after one logs what changed while the server was down. A todo
+// change it makes looks again, so it never runs inside itself.
 let reacted = events.last();
+// When each session last had an idle push, from the log at startup, so a restart doesn't push one again.
+const idled = new Map(events.query({ types: new Set(["push"]), limit: Infinity }).events.flatMap((e) => (e.type === "push" && e.reason === "idle" && e.agent ? [[e.agent, e.at] as const] : [])));
 let reacting = false;
 function react(view: ViewAgent[]) {
   if (reacting) return;
@@ -588,17 +590,13 @@ function react(view: ViewAgent[]) {
           if (t.kind === "dialog" || (e.to !== "ended" && t.activeAt !== null && t.activeAt >= asked)) changeTodoBy(t.id, { done: true }, "auto:state-left", null);
         }
       } else if (e.type === "human-turn") {
-        // A prompt you typed in the active todo's session, after you started on it, answers it. The pushTo
-        // session hears of the tick with the prompt, since a prompt that only asks something ticks it too.
-        // When the tick clears the list, the clear push carries the prompt instead.
+        // A prompt you typed in the active todo's session, after you started on it, answers it. When the tick
+        // clears the list, the clear push carries the prompt, since a prompt that only asks something ticks it too.
         const typed = e.typedAt ?? e.at;
         const t = todos.list().find((x) => x.order !== null && x.activeAt !== null && x.agentId === e.agent && x.kind !== "external");
         if (!t || t.activeAt === null || t.activeAt >= typed) continue;
         const said = `"${short(e.text.replace(/\s+/g, " "), 300)}"`;
-        const ticked = changeTodoBy(t.id, { done: true }, "auto:human-turn", null, `The prompt that ticked it: ${said}`);
-        if (ticked && ownOpen() && e.agent !== pushTarget()?.id) {
-          push("tick", e.agent, ticked.id, `Your prompt in "${view.find((a) => a.id === e.agent)?.title ?? e.agent.slice(0, 8)}" ticked a todo: ${said}\n${changeLine(ticked, "Ticked", "auto:human-turn")}`);
-        }
+        changeTodoBy(t.id, { done: true }, "auto:human-turn", null, `The prompt that ticked it: ${said}`);
       }
     }
     const madeSince = (agent: string, at: number) =>
@@ -608,7 +606,17 @@ function react(view: ViewAgent[]) {
       if (!t) continue;
       push("dialog", agent.id, t.id,
         `"${agent.title}" has been asking for ${took(Date.now() - dialog.at)}: ${short(dialog.ask.replace(/\s+/g, " "), 300)}\n` +
-        `${changeLine(t, "Added", "auto:dialog")} It ticks itself when the session stops asking.`);
+        `Added "${t.text}" (${t.id.slice(0, 8)}) by ${BY_WORDS["auto:dialog"]} [auto:dialog]. It ticks itself when the session stops asking.`);
+    }
+    // A session linked to one of your todos that sat finished past the grace period, once per finished turn.
+    // The grace lets a helper's result land, and a turn you answer at once says nothing. Only todos from
+    // before the turn ended count, so a todo the pushTo session adds for it on hearing of it says nothing.
+    for (const a of view) {
+      if (a.state !== "review" || a.manager || a.id === pushTarget()?.id || Date.now() - a.since < settings.dialogGraceS * 1000) continue;
+      const linked = todos.list().filter((t) => t.order !== null && t.kind !== "external" && t.agentId === a.id && t.createdAt <= a.since);
+      if (!linked.length || (idled.get(a.id) ?? 0) >= a.since) continue;
+      idled.set(a.id, Date.now());
+      push("idle", a.id, linked[0]?.id ?? null, idleText(a, linked));
     }
   } finally {
     reacting = false;
@@ -625,7 +633,7 @@ function pushTarget(): Listed | undefined {
 // Tells the pushTo session something through cmux, which delivers it through that session's hooks, so it
 // never reads as a prompt you typed. Every push ends with the open list as it stands after the change, so
 // the session needn't fetch it. Each push is logged, with what went wrong when it fails.
-async function push(reason: "dialog" | "tick" | "clear", agent: string | null, todo: string | null, text: string) {
+async function push(reason: "dialog" | "idle" | "clear", agent: string | null, todo: string | null, text: string) {
   const to = settings.pushTo;
   if (!to) return;
   const message = `${text}\n\n${openList()}`;
@@ -654,9 +662,16 @@ function openList(): string {
   return [`Open now: ${mine.length || "none"}`, ...mine.map(openLine), ...(waits.length ? [`Waiting on others: ${waits.length}`, ...waits.map(openLine)] : [])].join("\n");
 }
 
-// The todo a push is about and the rule that changed it: "Ticked "<text>" (<id>) by <words> [<rule>]."
-function changeLine(t: ListedTodo, verb: "Ticked" | "Added", by: By): string {
-  return `${verb} "${t.text}" (${t.id.slice(0, 8)}) by ${BY_WORDS[by]} [${by}].`;
+// An idle push: the session's name and the first line of its reply, the "Needed from you:" line when it has
+// one, the shells still running there, which it may wait on, and its todos.
+function idleText(a: ViewAgent, linked: ListedTodo[]): string {
+  const needed = /^[\s>*_-]*needed from you[*_\s]*:[*_\s]*(.+)$/im.exec(store.where(a.id)?.reply ?? "")?.[1]?.replace(/[*_\s]+$/, "");
+  return [
+    `"${a.title}" finished its turn [idle]: "${a.detail}"`,
+    ...(needed ? [`Needed from you: ${short(needed, 300)}`] : []),
+    ...(a.shells?.length ? [`Still running there: ${a.shells.map((x) => x.label).join("; ")}`] : []),
+    `${linked.length === 1 ? "Its todo" : "Its todos"}: ${linked.map((t) => `#${t.order} ${t.text} (${t.id.slice(0, 8)})`).join("; ")}`,
+  ].join("\n");
 }
 
 // What changed a todo, in words, with the rule in brackets for a reader that matches on it.

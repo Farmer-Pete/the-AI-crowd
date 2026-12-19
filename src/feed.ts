@@ -25,7 +25,7 @@ export function took(ms: number): string {
 
 const TODO_WORDS = { create: "New todo", edit: "Todo changed", tick: "Todo done", reopen: "Todo reopened", activate: "Started on", delete: "Todo deleted" };
 const PUSH_WORDS = {
-  dialog: (name: string) => `about a new dialog todo in ${name}`, tick: (name: string) => `your prompt in ${name} ticked a todo`,
+  dialog: (name: string) => `about a new dialog todo in ${name}`, idle: (name: string) => `that ${name} finished its turn`,
   clear: () => "your to-do list is clear", turn: (name: string) => `about a human prompt in ${name}`,
 };
 const SPAWN_WORDS = { start: "is starting", "folder-trust": "waits for you to trust its folder", registered: "started", timeout: "never started" };

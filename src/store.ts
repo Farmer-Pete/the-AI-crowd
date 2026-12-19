@@ -52,6 +52,7 @@ type Session = Agent & {
   plumbing: Plumbing;
   helperTypes: Map<string, string>;
   awaiting: Task[]; // helpers it waits on, from the transcript
+  reply: string; // its last reply in full: from the Stop hook, or from the transcript without hooks
 };
 
 export const URGENT = new Set<State>(["permission", "question", "error", "waiting"]);
@@ -85,7 +86,7 @@ export function createStore(clock: () => number = Date.now, flagOf: (id: string)
       s = {
         id, source: "live", title: "", project: basename(cwd), cwd: tilde(cwd), cwdAbs: cwd,
         state: "idle", since: clock(), detail: "", helpers: [],
-        hooked: false, lastHookAt: 0, pane: {}, plumbing: {}, helperTypes: new Map(), awaiting: [],
+        hooked: false, lastHookAt: 0, pane: {}, plumbing: {}, helperTypes: new Map(), awaiting: [], reply: "",
       };
       sessions.set(id, s);
     }
@@ -118,7 +119,7 @@ export function createStore(clock: () => number = Date.now, flagOf: (id: string)
         if (e.notification_type === "permission_prompt" && s.state !== "permission") set(s, "permission", short(e.message ?? "Needs your permission"));
         if (e.notification_type === "elicitation_dialog" || e.notification_type === "agent_needs_input") set(s, "question", short(e.message ?? "Asking you something"));
         break; // idle_prompt changes nothing: Stop already marked the turn finished
-      case "Stop": set(s, "review", firstLine(e.last_assistant_message) || "Finished a turn"); s.helperTypes.clear(); break;
+      case "Stop": set(s, "review", firstLine(e.last_assistant_message) || "Finished a turn"); s.reply = e.last_assistant_message ?? ""; s.helperTypes.clear(); break;
       case "StopFailure": set(s, "error", `API error: ${e.error ?? "unknown"}. The turn stopped.`); break;
       case "SubagentStart": if (e.agent_id) s.helperTypes.set(e.agent_id, e.agent_type || "helper"); break;
       case "SubagentStop": if (e.agent_id) s.helperTypes.delete(e.agent_id); break;
@@ -166,7 +167,7 @@ export function createStore(clock: () => number = Date.now, flagOf: (id: string)
       s.shells = reg.status === "shell"
         ? (tr.shells ?? []).filter((t) => t.at >= (reg.startedAt ?? 0)).map(({ id, label }) => ({ id, label }))
         : [];
-      if (!s.hooked) infer(s, reg, tr);
+      if (!s.hooked) { s.reply = tr.lastText; infer(s, reg, tr); }
     }
     for (const [id, s] of sessions) if (!ids.has(id) && clock() - s.lastHookAt > HOOK_GRACE_MS) sessions.delete(id);
   }
@@ -192,7 +193,7 @@ export function createStore(clock: () => number = Date.now, flagOf: (id: string)
   // Managers first, pinned, each with a count of how the others are doing.
   // Then the sessions a manager flagged for you, by rank. Then everyone else, urgent first, then longest waiting first.
   function view(demo: Agent[] = []): ViewAgent[] {
-    const live: Agent[] = [...sessions.values()].map(({ cwdAbs, hooked, lastHookAt, pane, target, plumbing, helperTypes, awaiting, ...a }) => {
+    const live: Agent[] = [...sessions.values()].map(({ cwdAbs, hooked, lastHookAt, pane, target, plumbing, helperTypes, awaiting, reply, ...a }) => {
       const title = a.title || a.project;
       // A finished turn with helpers still out waits on them, not on you.
       if (a.state === "review" && awaiting.length) {
@@ -220,7 +221,7 @@ export function createStore(clock: () => number = Date.now, flagOf: (id: string)
 
   const where = (id: string) => {
     const s = sessions.get(id);
-    return s && { pane: s.pane, target: s.target, plumbing: s.plumbing, cwd: s.cwdAbs };
+    return s && { pane: s.pane, target: s.target, plumbing: s.plumbing, cwd: s.cwdAbs, reply: s.reply };
   };
 
   return { applyHook, applyRegistry, view, markSeen, touch, where, hooksSeen: () => hooksSeen };

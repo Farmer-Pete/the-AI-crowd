@@ -618,53 +618,96 @@ async function freshSession(name: string, cwd = join(home, "work", name)) {
   return { id, type, write };
 }
 
-test("a prompt that ticks a todo goes to the manager with the prompt, the todo and the open list; other prompts go to the feed only", async () => {
+test("a prompt that ticks a todo goes to the feed only, unless its tick clears the list: then the clear push carries it", async () => {
   const { id, type } = await freshSession("fresh");
   const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
-  const turns = async (n: number) => ((await eventsOf(`type=human-turn&after=${mark}`)).length === n ? true : undefined);
   const pushedBefore = (await pushes()).length;
   const sinceStart = async () => (await pushes()).slice(pushedBefore);
-  const sent = (n: number) => until(`push ${n}`, async () => ((await sinceStart()).length === n ? sinceStart() : undefined));
   const ship = (await todoCall("POST", "", { text: "Decide: ship 753", agentId: id })).body.todo;
   const points = (await todoCall("POST", "", { text: "Set: SEG-753 story points", agentId: null })).body.todo;
-
-  await type("u-before", "Not started yet");
-  await until("the first prompt", () => turns(1));
-  await pause(300);
-  assert.equal((await sinceStart()).length, 0, "a prompt in a session with an open todo, but before you started on it: feed only");
 
   assert.equal(await pagePost(`/api/start/${ship?.id}?client=tab-2`), 200);
   await pause(20); // a prompt in the same millisecond as the start doesn't count as after it
   await type("u-ship", "Yes, ship 753 now");
-  const [tick] = await sent(1);
-  assert.equal(tick?.[4], `Your prompt in "fresh" ticked a todo: "Yes, ship 753 now"\n` +
-    `Ticked "Decide: ship 753" (${ship?.id.slice(0, 8)}) by your prompt in its session [auto:human-turn].\n\n` +
-    `Open now: 1\n#1 Set: SEG-753 story points (${points?.id.slice(0, 8)}) no session`, "the prompt, the todo, its rule, and what's left");
-  await type("u-after", "And tag it");
-  await until("the third prompt", () => turns(3));
+  await until("the tick", async () => (await todoList()).find((t) => t.id === ship?.id && t.done));
   await pause(300);
-  assert.equal((await sinceStart()).length, 1, "a prompt that ticks nothing: feed only");
+  assert.deepEqual(await sinceStart(), [], "a tick with your todos left: feed only");
 
   await todoCall("POST", `/${points?.id}`, { agentId: id });
   assert.equal(await pagePost(`/api/start/${points?.id}?client=tab-2`), 200);
   await pause(20);
   await type("u-points", "Make it 5");
-  const [, clear] = await sent(2);
-  assert.match(clear?.[4] ?? "", /^Your to-do list is clear\. .+\[auto:human-turn\]\.\nThe prompt that ticked it: "Make it 5"\n\nOpen now: none$/, "a tick that clears the list is one push, the clear, with the prompt");
+  const [clear] = await until("the clear push", async () => ((await sinceStart()).length === 1 ? sinceStart() : undefined));
+  assert.match(clear?.[4] ?? "", /^Your to-do list is clear\. .+\[auto:human-turn\]\.\nThe prompt that ticked it: "Make it 5"\n\nOpen now: none$/, "a tick that clears the list: the clear push, with the prompt");
+  assert.deepEqual((await eventsOf(`type=push&after=${mark}`)).map((e) => e.type === "push" && e.reason), ["clear"]);
 
-  const fail = (await todoCall("POST", "", { text: "Answer: FAIL check", agentId: id })).body.todo;
-  const other = (await todoCall("POST", "", { text: "Answer: left open", agentId: null })).body.todo;
-  assert.equal(await pagePost(`/api/start/${fail?.id}?client=tab-2`), 200);
-  await pause(20);
-  await type("u-fail", "Done, thanks");
-  const failed = await until("the failed push", async () => (await eventsOf(`type=push&after=${mark}`)).find((e) => e.type === "push" && !e.ok));
-  assert.deepEqual(failed.type === "push" && [failed.reason, failed.agent, failed.todo, failed.error], ["tick", id, fail?.id, "cmux: no such surface"]);
-  assert.deepEqual((await eventsOf(`type=push&after=${mark}`)).map((e) => e.type === "push" && e.reason), ["tick", "clear", "tick"]);
-
-  type Feed = { items: { type: string; summary: string; turns?: { count: number; uuids: string[] } }[] };
+  type Feed = { items: { type: string; summary: string; turns?: { uuids: string[] } }[] };
   const items = (await getJson<Feed>(`/api/feed?after=${mark}`)).body.items;
-  assert.deepEqual(items.filter((i) => i.type === "turns").map((i) => i.turns?.uuids), [["u-before", "u-ship", "u-after", "u-points", "u-fail"]], "every prompt is in the feed, folded");
-  assert.ok(items.some((i) => i.summary === "Told Manager your prompt in fresh ticked a todo"));
+  assert.deepEqual(items.filter((i) => i.type === "turns").map((i) => i.turns?.uuids), [["u-ship", "u-points"]], "every prompt is in the feed, folded");
+});
+
+const idOf = (t?: { id: string }) => t?.id.slice(0, 8);
+const now = () => new Date().toISOString();
+
+test("a session with your todo that sits finished past the grace period goes to the manager once a turn, with its reply and what still runs there", async () => {
+  const { id, write } = await freshSession("idler");
+  const mark = (await getJson<EventsReply>("/api/events?limit=1")).body.last;
+  const pushedBefore = (await pushes()).length;
+  const sinceStart = async () => (await pushes()).slice(pushedBefore);
+  const sent = (n: number) => until(`push ${n}`, async () => ((await sinceStart()).length === n ? sinceStart() : undefined));
+  const review = (await todoCall("POST", "", { text: "Review: the 753 notes", agentId: id })).body.todo;
+  const other = (await todoCall("POST", "", { text: "Set: SEG-754 story points", agentId: null })).body.todo;
+  const turn = (reply: string) => hook("UserPromptSubmit", id).then(() => hook("Stop", id, { last_assistant_message: reply }));
+
+  await pause(1300);
+  assert.deepEqual(await sinceStart(), [], "it finished before the todo was added: a todo added for it says nothing");
+
+  await turn("Wrote the 753 notes.\n\nThey cover the port and the upgrade.\n\n**Needed from you:** read them and say ship or hold.");
+  const [first] = await sent(1);
+  assert.equal(first?.[4], `"idler" finished its turn [idle]: "Wrote the 753 notes."\n` +
+    `Needed from you: read them and say ship or hold.\n` +
+    `Its todo: #1 Review: the 753 notes (${idOf(review)})\n\n` +
+    `Open now: 2\n#1 Review: the 753 notes (${idOf(review)}) → idler\n#2 Set: SEG-754 story points (${idOf(other)}) no session`);
+  await pause(1300);
+  assert.equal((await sinceStart()).length, 1, "once a turn");
+
+  // A turn that ends with a background shell: the shell may be a server, so it's idle, and the push names it.
+  const reg = join(home, ".claude", "sessions", `${(await readFile(join(home, "spawned.pids"), "utf8")).trim().split("\n").at(-1)}.json`);
+  const entry = JSON.parse(await readFile(reg, "utf8")) as { sessionId: string };
+  assert.equal(entry.sessionId, id);
+  await write({ type: "assistant", message: { content: [{ type: "tool_use", id: "t-b1", name: "Bash", input: { command: "x", description: "Watch CI for 753", run_in_background: true } }] } });
+  await write({ type: "user", timestamp: now(), toolUseResult: { stdout: "", stderr: "", backgroundTaskId: "b1" }, message: { content: [{ type: "tool_result", tool_use_id: "t-b1" }] } });
+  await writeFile(reg, line({ ...entry, status: "shell", statusUpdatedAt: Date.now() }));
+  await turn("CI is running.");
+  const [, shell] = await sent(2);
+  assert.match(shell?.[4] ?? "", /^"idler" finished its turn \[idle\]: "CI is running\."\nStill running there: Watch CI for 753\nIts todo: /);
+  await writeFile(reg, line({ ...entry, status: "idle", statusUpdatedAt: Date.now() }));
+
+  // A turn that ends with a helper still out waits on the helper, then pushes when it's back.
+  await write({ type: "user", timestamp: now(), toolUseResult: { isAsync: true, status: "async_launched", agentId: "h1", description: "Check the notes" }, message: { content: [{ type: "tool_result", tool_use_id: "t-h1" }] } });
+  await turn("A helper checks the notes.");
+  await until("waiting on the helper", async () => ((await getJson<{ agents: { id: string; state: string }[] }>("/api/agents")).body.agents.find((a) => a.id === id)?.state === "background" ? true : undefined));
+  await pause(1300);
+  assert.equal((await sinceStart()).length, 2, "not while a helper is out");
+  await write({ type: "queue-operation", operation: "enqueue", content: "<task-notification>\n<task-id>h1</task-id>\n<status>completed</status>\n</task-notification>" });
+  const [, , helped] = await sent(3);
+  assert.match(helped?.[4] ?? "", /^"idler" finished its turn \[idle\]: "A helper checks the notes\."\nIts todo: /);
+
+  await turn("Quick one.");
+  await pause(300);
+  await hook("UserPromptSubmit", id);
+  await pause(1300);
+  assert.equal((await sinceStart()).length, 3, "a turn you answer within the grace period says nothing");
+
+  await todoCall("POST", `/${review?.id}`, { text: "Review: the FAIL notes" });
+  await hook("Stop", id, { last_assistant_message: "Done." });
+  const failed = await until("the failed push", async () => (await eventsOf(`type=push&after=${mark}`)).find((e) => e.type === "push" && !e.ok));
+  assert.deepEqual(failed.type === "push" && [failed.reason, failed.agent, failed.todo, failed.error], ["idle", id, review?.id, "cmux: no such surface"]);
+  assert.deepEqual((await eventsOf(`type=push&after=${mark}`)).map((e) => e.type === "push" && e.reason), ["idle", "idle", "idle", "idle"]);
+
+  type Feed = { items: { summary: string }[] };
+  assert.ok((await getJson<Feed>(`/api/feed?after=${mark}`)).body.items.some((i) => i.summary === "Told Manager that idler finished its turn"));
+  await todoCall("DELETE", `/${review?.id}`);
   await todoCall("DELETE", `/${other?.id}`);
 });
 
