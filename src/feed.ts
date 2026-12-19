@@ -24,6 +24,10 @@ export function took(ms: number): string {
 }
 
 const TODO_WORDS = { create: "New todo", edit: "Todo changed", tick: "Todo done", reopen: "Todo reopened", activate: "Started on", delete: "Todo deleted" };
+const PUSH_WORDS = {
+  dialog: (name: string) => `about a new dialog todo in ${name}`, idle: (name: string) => `that ${name} finished its turn`,
+  clear: () => "your to-do list is clear", turn: (name: string) => `about a human prompt in ${name}`,
+};
 const SPAWN_WORDS = { start: "is starting", "folder-trust": "waits for you to trust its folder", registered: "started", timeout: "never started" };
 
 // One line for an event, or null for one the feed leaves out.
@@ -36,7 +40,7 @@ function summary(e: CrowdEvent, name: string): string | null {
     case "session": return `${e.title} ${e.op === "start" ? `started in ${e.cwd}` : "ended"}`;
     case "session.scope": return e.scope === "team-work" ? `${name} is team work: ${e.reason}` : null;
     case "queue": return e.blocked ? `A message waits behind ${name}'s ${e.state} (${e.depth} queued)` : null;
-    case "push": return `Told ${e.to} ${e.reason === "clear" ? "your to-do list is clear" : `about ${e.reason === "dialog" ? "a new dialog todo" : "a human prompt"} in ${name}`}${e.ok ? "" : `, but couldn't: ${e.error}`}`;
+    case "push": return `Told ${e.to} ${PUSH_WORDS[e.reason](name)}${e.ok ? "" : `, but couldn't: ${e.error}`}`;
     default: return null;
   }
 }

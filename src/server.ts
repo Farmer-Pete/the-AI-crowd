@@ -501,14 +501,15 @@ function makeTodo(change: TodoChange, by: By, caller: Caller | null): ListedTodo
   broadcast();
   return t;
 }
-function changeTodoBy(id: string, change: TodoChange, by: By, caller: Caller | null): ListedTodo | undefined {
+// note: a line for the clear push, when this change clears the list, such as the prompt that ticked it.
+function changeTodoBy(id: string, change: TodoChange, by: By, caller: Caller | null, note = ""): ListedTodo | undefined {
   const before = todos.get(id);
   const open = ownOpen();
   const t = todos.update(id, change);
   if (!t || !before) return t;
   const op = change.done === true && !before.done ? "tick" : change.done === false && before.done ? "reopen" : "edit";
   logTodo(t, op, Object.keys(change), by, caller);
-  if (open && !ownOpen()) pushClear(t, op, by, caller);
+  if (open && !ownOpen()) pushClear(t, op, by, caller, note);
   settle();
   broadcast();
   return t;
@@ -565,10 +566,13 @@ function check(c: TodoChange, old: ListedTodo | undefined): Reply | undefined {
 
 // After each look at the office: tick the dialog todos of sessions that stopped asking, ended included,
 // and the todo you started on while one asked, unless it ended instead of being answered. Tick the active
-// todo when you type in its session, push your first prompt in a watched session, and make todos of asks
-// that outlast the grace period. It reads the events the look logged, so a restart picks up where it left
-// off: the first look after one logs what changed while the server was down. A todo change it makes looks again, so it never runs inside itself.
+// todo when you type in its session, make todos of asks that outlast the grace period, and tell the pushTo
+// session of each session with your todos that sat finished past it. It reads the events the look logged,
+// so a restart picks up where it left off: the first look after one logs what changed while the server was
+// down. A todo change it makes looks again, so it never runs inside itself.
 let reacted = events.last();
+// When each session last had an idle push, from the log at startup, so a restart doesn't push one again.
+const idled = new Map(events.query({ types: new Set(["push"]), limit: Infinity }).events.flatMap((e) => (e.type === "push" && e.reason === "idle" && e.agent ? [[e.agent, e.at] as const] : [])));
 let reacting = false;
 function react(view: ViewAgent[]) {
   if (reacting) return;
@@ -586,11 +590,12 @@ function react(view: ViewAgent[]) {
           if (t.kind === "dialog" || (e.to !== "ended" && t.activeAt !== null && t.activeAt >= asked)) changeTodoBy(t.id, { done: true }, "auto:state-left", null);
         }
       } else if (e.type === "human-turn") {
-        pushTurn(e.agent, e.at, e.text);
-        // A prompt you typed in the active todo's session, after you started on it, answers it.
+        // A prompt you typed in the active todo's session, after you started on it, answers it. When the tick
+        // clears the list, the clear push carries the prompt, since a prompt that only asks something ticks it too.
         const typed = e.typedAt ?? e.at;
         const t = todos.list().find((x) => x.order !== null && x.activeAt !== null && x.agentId === e.agent && x.kind !== "external");
-        if (t && t.activeAt !== null && t.activeAt < typed) changeTodoBy(t.id, { done: true }, "auto:human-turn", null);
+        if (!t || t.activeAt === null || t.activeAt >= typed) continue;
+        changeTodoBy(t.id, { done: true }, "auto:human-turn", null, `The prompt that ticked it: "${short(e.text.replace(/\s+/g, " "), 300)}"`);
       }
     }
     const madeSince = (agent: string, at: number) =>
@@ -600,7 +605,20 @@ function react(view: ViewAgent[]) {
       if (!t) continue;
       push("dialog", agent.id, t.id,
         `"${agent.title}" has been asking for ${took(Date.now() - dialog.at)}: ${short(dialog.ask.replace(/\s+/g, " "), 300)}\n` +
-        `Todo ${t.id.slice(0, 8)} is on the list as "${t.text}". It ticks itself when the session stops asking.`);
+        `Added "${t.text}" (${t.id.slice(0, 8)}) by ${BY_WORDS["auto:dialog"]} [auto:dialog]. It ticks itself when the session stops asking.`);
+    }
+    // A session linked to one of your todos that sat finished past the grace period, once per finished turn.
+    // The grace lets a helper's result land, and a turn you answer at once says nothing. Only todos unchanged
+    // since the turn ended count, so a todo the pushTo session adds, links or reopens for it on hearing of it
+    // says nothing.
+    const target = pushTarget()?.id;
+    const mine = todos.list().filter((t) => t.order !== null && t.kind !== "external");
+    for (const a of view) {
+      if (a.state !== "review" || a.manager || a.id === target || (idled.get(a.id) ?? 0) >= a.since || Date.now() - a.since < settings.dialogGraceS * 1000) continue;
+      const linked = mine.filter((t) => t.agentId === a.id && t.updatedAt <= a.since);
+      if (!linked.length) continue;
+      idled.set(a.id, Date.now());
+      push("idle", a.id, linked[0]?.id ?? null, idleText(a, linked));
     }
   } finally {
     reacting = false;
@@ -615,20 +633,50 @@ function pushTarget(): Listed | undefined {
 }
 
 // Tells the pushTo session something through cmux, which delivers it through that session's hooks, so it
-// never reads as a prompt you typed. Each push is logged, with what went wrong when it fails.
-async function push(reason: "dialog" | "turn" | "clear", agent: string | null, todo: string | null, text: string) {
+// never reads as a prompt you typed. Every push ends with the open list as it stands, so the session needn't
+// fetch it. Each push is logged, with what went wrong when it fails.
+async function push(reason: "dialog" | "idle" | "clear", agent: string | null, todo: string | null, text: string) {
   const to = settings.pushTo;
   if (!to) return;
+  const message = `${text}\n\n${openList()}`;
   const target = pushTarget();
   const pane = target && store.where(target.id)?.target;
-  const error = !target ? `No running session matches pushTo "${to}".` : !pane ? `${to} isn't in a cmux pane the server can find.` : await agentMessage(pane.surface, "The AI Crowd", text);
+  const error = !target ? `No running session matches pushTo "${to}".` : !pane ? `${to} isn't in a cmux pane the server can find.` : await agentMessage(pane.surface, "The AI Crowd", message);
   events.record({ type: "push", reason, agent, todo, to, ok: !error, error });
 }
 
 // Your open todos, not counting waits on other people: those aren't yours to do.
 const ownOpen = () => todos.list().filter((t) => t.order !== null && t.kind !== "external").length;
 
-// What took a todo off the list, in words, with the rule in brackets for a reader that matches on it.
+// One todo in a push's open list: its place, text and id, then its session, or who you wait on.
+function openLine(t: ListedTodo): string {
+  const a = t.agentId ? store.view().find((x) => x.id === t.agentId && x.state !== "ended") : undefined;
+  const where = a ? `→ ${a.title}` : t.agentId ? "its session ended" : "no session";
+  return `${t.kind === "external" ? "-" : `#${t.order}`} ${t.text} (${t.id.slice(0, 8)}) ${t.kind === "external" && t.waitingOn ? `waiting on ${t.waitingOn.who}` : where}${t.activeAt !== null ? ", active" : ""}`;
+}
+
+// The open list for the end of a push: your todos in order, with the active one and each one's session, then
+// the waits on other people.
+function openList(): string {
+  const open = todos.list().filter((t) => t.order !== null);
+  const mine = open.filter((t) => t.kind !== "external");
+  const waits = open.filter((t) => t.kind === "external");
+  return [`Open now: ${mine.length || "none"}`, ...mine.map(openLine), ...(waits.length ? [`Waiting on others: ${waits.length}`, ...waits.map(openLine)] : [])].join("\n");
+}
+
+// An idle push: the session's name and the first line of its reply, the last "Needed from you:" line when it
+// has one, the shells still running there, which it may wait on, and its todos.
+function idleText(a: ViewAgent, linked: ListedTodo[]): string {
+  const needed = [...(store.where(a.id)?.reply ?? "").matchAll(/^[\s>#*_-]*needed from you[*_ \t]*:[*_ \t]*(.*?)[*_ \t]*$/gim)].map((m) => m[1]).findLast(Boolean);
+  return [
+    `"${a.title}" finished its turn [idle]: "${a.detail}"`,
+    ...(needed ? [`Needed from you: ${short(needed, 300)}`] : []),
+    ...(a.shells?.length ? [`Still running there: ${a.shells.map((x) => x.label).join("; ")}`] : []),
+    `${linked.length === 1 ? "Its todo" : "Its todos"}: ${linked.map((t) => `#${t.order} ${t.text} (${t.id.slice(0, 8)})`).join("; ")}`,
+  ].join("\n");
+}
+
+// What changed a todo, in words, with the rule in brackets for a reader that matches on it.
 const BY_WORDS: Record<By, string> = {
   page: "a click in the page", api: "a program through the API", hotkey: "the next-todo key", "auto:spawn": "a spawn",
   "auto:spawn-registered": "its spawned session starting", "auto:dialog": "an ask outlasting the grace period",
@@ -640,39 +688,12 @@ const BY_WORDS: Record<By, string> = {
 // Only the change from some to none counts: an empty list at startup says nothing, and anything that puts
 // one of your own todos back on the list arms it again. Not when the pushTo session made the change
 // itself, since it knows.
-function pushClear(t: ListedTodo, op: "tick" | "delete" | "edit" | "reopen", by: By, caller: Caller | null) {
+function pushClear(t: ListedTodo, op: "tick" | "delete" | "edit" | "reopen", by: By, caller: Caller | null, note = "") {
   if (caller?.agent && caller.agent === pushTarget()?.id) return;
-  const who = by === "api" && caller?.name ? `${caller.name} through the API` : BY_WORDS[by];
   const waits = todos.list().filter((x) => x.order !== null && x.kind === "external").length;
   push("clear", t.agentId, t.id,
-    `Your to-do list is clear. The last todo, "${t.text}" (${t.id.slice(0, 8)}), was ${op === "tick" ? "ticked" : op === "delete" ? "deleted" : "changed"} by ${who} [${by}].` +
-    (waits ? ` ${waits === 1 ? "1 wait on other people is" : `${waits} waits on other people are`} still open.` : ""));
-}
-
-// Your prompt in a session goes to the pushTo session when it's the first since that session became
-// watched: an open todo links to it, you started on a todo for it (a click or the next-todo key), or the
-// pushTo session waited on it, those two in the last triggerHorizonH hours. Later prompts there go to the
-// feed only, until the next of those. A push that failed doesn't count, so the next prompt there tries again.
-const pushingTurn = new Set<string>();
-function pushTurn(agent: string, at: number, text: string) {
-  if (!settings.pushTo) return;
-  const target = pushTarget();
-  const a = store.view().find((x) => x.id === agent);
-  if (!a || a.manager || agent === target?.id) return;
-  const linked = todos.list().filter((t) => t.order !== null && t.agentId === agent && t.createdAt < at).map((t) => t.createdAt);
-  const recent = events.query({ agent, since: at - settings.triggerHorizonH * 3600_000, limit: Infinity }).events
-    .filter((e) => e.at < at && ((e.type === "click" && (e.via === "todo" || e.via === "next")) || (e.type === "wait.start" && target && e.caller?.agent === target.id)))
-    .map((e) => e.at);
-  if (!linked.length && !recent.length) return;
-  const trigger = Math.max(...linked, ...recent);
-  const key = `${agent} ${trigger}`;
-  const pushed = events.query({ types: new Set(["push"]), agent, since: trigger, limit: Infinity }).events.some((e) => e.type === "push" && e.reason === "turn" && e.ok);
-  if (pushed || pushingTurn.has(key)) return;
-  pushingTurn.add(key);
-  push("turn", agent, null,
-    `A human prompt in "${a.title}", which is watched: "${short(text, 300)}"\n` +
-    `Later prompts there go to GET /api/feed only, until a new todo for it, you start on one (a click or the next-todo key), or a wait of yours on it.`)
-    .finally(() => pushingTurn.delete(key));
+    `Your to-do list is clear. The last todo, "${t.text}" (${t.id.slice(0, 8)}), was ${op === "tick" ? "ticked" : op === "delete" ? "deleted" : "changed"} by ${by === "api" && caller?.name ? `${caller.name} through the API` : BY_WORDS[by]} [${by}].` +
+    (waits ? ` ${waits === 1 ? "1 wait on other people is" : `${waits} waits on other people are`} still open.` : "") + (note && `\n${note}`));
 }
 
 // GET /api/agents/<id>/inbox: whether a session can read a message now, and how many wait for it. The

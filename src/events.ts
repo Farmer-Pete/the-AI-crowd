@@ -50,10 +50,11 @@ export type EventBody =
   // A click or key that jumps to a session: from a desk, a list row, a todo, the page's keyboard, the
   // extinguisher, or the next-todo key, which works from any app.
   | { type: "click"; via: "desk" | "row" | "todo" | "key" | "fire" | "next"; agent: string | null; client: string }
-  // The server told the pushTo session something through cmux: a new dialog todo, your prompt in a
-  // session it watches, or that your last open todo went (clear). agent is the session it's about, null for
-  // a clear whose last todo had none. ok false: it couldn't, and error says why.
-  | { type: "push"; reason: "dialog" | "turn" | "clear"; agent: string | null; todo: string | null; to: string; ok: boolean; error: string | null };
+  // The server told the pushTo session something through cmux: a new dialog todo, a session with your todo
+  // that finished its turn (idle), or that your last open todo went (clear). turn: an older push of your
+  // first prompt in a watched session, which the log may still hold. agent is the session it's about, null
+  // for a clear whose last todo had none. ok false: it couldn't, and error says why.
+  | { type: "push"; reason: "dialog" | "idle" | "clear" | "turn"; agent: string | null; todo: string | null; to: string; ok: boolean; error: string | null };
 
 export type EventType = EventBody["type"];
 export type CrowdEvent = EventBody & { seq: number; at: number };
